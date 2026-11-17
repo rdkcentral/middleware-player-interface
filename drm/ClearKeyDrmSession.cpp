@@ -469,31 +469,37 @@ int ClearKeySession::decrypt(GstBuffer* keyIDBuffer, GstBuffer* ivBuffer, GstBuf
 					if (!pbData)
 					{
 						MW_LOG_ERR("ClearKeySession: ERROR : Failed to allocate %zu bytes", (size_t)bufferMap.size);
-						retVal = 1;
-					}
-				}
-				else
+				retVal = 1;
+			}
+		}
+		else
+		{
+			retVal = 1;
+		}
+		if (pbData)
+		{
+			uint8_t *pbCurrTarget = (uint8_t *) pbData;
+			uint32_t iCurrSource = 0;
+
+			for (int i = 0; i < subSampleCount; i++)
+			{
+				if (!gst_byte_reader_get_uint16_be(reader, &nBytesClear)
+						|| !gst_byte_reader_get_uint32_be(reader, &nBytesEncrypted))
 				{
+					MW_LOG_ERR("ClearKeySession: ERROR : Failed to read from subsamples reader");
+					cbData = 0;
 					retVal = 1;
+					break;
 				}
-				if (pbData)
+				// PLI-036: reject subsample ranges that run past the mapped buffer before memcpy.
+				if ((uint64_t)iCurrSource + nBytesClear + nBytesEncrypted > bufferMap.size)
 				{
-					uint8_t *pbCurrTarget = (uint8_t *) pbData;
-					uint32_t iCurrSource = 0;
-
-					for (int i = 0; i < subSampleCount; i++)
-					{
-						if (!gst_byte_reader_get_uint16_be(reader, &nBytesClear)
-								|| !gst_byte_reader_get_uint32_be(reader, &nBytesEncrypted))
-						{
-							MW_LOG_ERR("ClearKeySession: ERROR : Failed to read from subsamples reader");
-							cbData = 0;
-							retVal = 1;
-							break;
-						}
-						// Skip the clear byte range from source buffer.
-						iCurrSource += nBytesClear;
-
+					MW_LOG_ERR("ClearKeySession: ERROR : subsample range exceeds buffer size");
+					cbData = 0;
+					break;
+				}
+				// Skip the clear byte range from source buffer.
+				iCurrSource += nBytesClear;
 						// Copy cipher bytes from f_pbData to target buffer.
 						memcpy(pbCurrTarget, (uint8_t*) bufferMap.data + iCurrSource, nBytesEncrypted);
 
