@@ -19,6 +19,8 @@
 
 #include <chrono>
 #include <unordered_map>
+#include <cerrno>
+#include <poll.h>
 
 #include "SubtecPacket.hpp"
 #include "PacketSender.hpp"
@@ -27,9 +29,16 @@
 #define MAX_SNDBUF_SIZE (8*1024*1024)
 #define MAX_QUEUED_PACKETS 1024U
 #define MAX_QUEUED_BYTES (8*1024*1024)
+#define MAX_SEND_RETRIES 20
+#define SEND_RETRY_WAIT_MS 10
 
 namespace
 {
+bool isTransientSendError(int err)
+{
+    return err == EAGAIN || err == EWOULDBLOCK;
+}
+
 struct PacketQueueState
 {
     size_t queuedBytes = 0;
@@ -162,7 +171,7 @@ void PacketSender::SendPacket(PacketPtr && packet)
     const size_t packetSize = packet->getBytes().size();
     if (packetSize > MAX_QUEUED_BYTES)
     {
-        MW_LOG_WARN("PacketSender: dropping packet larger than queue capacity (%zu bytes)", packetSize);
+        MW_LOG_WARN("PacketSender: rejecting packet larger than queue capacity (%zu bytes)", packetSize);
         return;
     }
 
@@ -170,13 +179,13 @@ void PacketSender::SendPacket(PacketPtr && packet)
     const PacketQueueState state = packetQueueStates().get(this);
     if (!state.acceptingPackets)
     {
-        MW_LOG_WARN("PacketSender: dropping packet because sender is shutting down");
+        MW_LOG_WARN("PacketSender: rejecting packet because sender is shutting down");
         return;
     }
     if (mPacketQueue.size() >= MAX_QUEUED_PACKETS ||
         state.queuedBytes > MAX_QUEUED_BYTES - packetSize)
     {
-        MW_LOG_WARN("PacketSender: dropping packet because the queue is full");
+        MW_LOG_WARN("PacketSender: rejecting packet because the queue is saturated");
         return;
     }
 
@@ -270,13 +279,32 @@ void PacketSender::sendPacket(PacketPtr && pkt)
 	    MW_LOG_INFO("new socket buffer size %d", mSockBufSize);
 	}
     }
-    auto written = ::send(mSubtecSocketHandle, buffer.data(), size, MSG_DONTWAIT);
+    ssize_t written = ::send(mSubtecSocketHandle, buffer.data(), size, MSG_DONTWAIT);
+    int sendErrno = (written == -1) ? errno : 0;
+
+    // Transient backpressure (receiver buffer full): wait briefly and retry rather than dropping the packet.
+    // The wait happens on the sender thread only, so producers are never blocked by it.
+    // Retries are disabled once shutdown has started so Close() drains the queue in bounded time.
+    int retries = 0;
+    while (written == -1 && isTransientSendError(sendErrno) && retries < MAX_SEND_RETRIES && running.load())
+    {
+        struct pollfd pfd = {mSubtecSocketHandle, POLLOUT, 0};
+        (void) ::poll(&pfd, 1, SEND_RETRY_WAIT_MS);
+        ++retries;
+        written = ::send(mSubtecSocketHandle, buffer.data(), size, MSG_DONTWAIT);
+        sendErrno = (written == -1) ? errno : 0;
+    }
     MW_LOG_TRACE("PacketSender: Written %ld bytes with size %zu", static_cast<long>(written), size);
 
-    //Socket reconnect in case packet write fails
     if (written == -1) {
-        mPktWriteFailCtr++;
-        MW_LOG_TRACE("PacketSender: Write returned -1 with error: %s", strerror(errno));
+        if (isTransientSendError(sendErrno)) {
+            // Still full after all retries: drop, but do not treat a busy receiver as a broken connection
+            MW_LOG_WARN("PacketSender: receiver still busy after %d retries, dropping %zu byte packet", retries, size);
+        } else {
+            //Socket reconnect in case packet write fails
+            mPktWriteFailCtr++;
+            MW_LOG_TRACE("PacketSender: Write returned -1 with error: %s", strerror(sendErrno));
+        }
     } else {
         mPktWriteFailCtr = 0;
     }
