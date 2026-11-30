@@ -50,6 +50,11 @@ class GstPlayerTests : public ::testing::Test
 protected:
 	bool isPipelineSetup = false;
 	GstElement gst_element_pipeline = {.object = {.name = (gchar *)"Pipeline"}};
+	GstElement gst_element_bin = {.object = {.name = (gchar *)"bin"}};
+	GstElement westeros_video_sink = {.object = {.name = (gchar *)"westerossink0"}};
+	GstElement rialto_video_sink = {.object = {.name = (gchar *)"rialtomsevideosink0"}};
+	GstElement brcm_video_sink = {.object = {.name = (gchar *)"brcmvideosink0"}};
+	GstElement audio_sink = {.object = {.name = (gchar *)"amlhalasink0"}};
 	GstBus bus = {};
 	GstQuery query = {};
 	InterfacePlayerRDK *mInterfaceGstPlayer;
@@ -59,6 +64,7 @@ protected:
 		g_mockPlayerUtils = new MockPlayerUtils();
 		g_mockGStreamer = new NiceMock<MockGStreamer>();
 		ON_CALL(*g_mockGStreamer, gst_element_sync_state_with_parent(_)).WillByDefault(Return(TRUE));
+		ON_CALL(*g_mockGStreamer, gst_object_ref(_)).WillByDefault(ReturnArg<0>());
 		g_mockGLib = new MockGLib();
 		g_mockGstHandlerControl= new MockGstHandlerControl();
 	}
@@ -144,12 +150,7 @@ public:
 
 	void SetupPipeline(Config_Params *setup)
 	{
-		GstElement gst_element_bin = {.object = {.name = (gchar *)"bin"}};
 		GstElement gst_element_audsrvsink = {.object = {.name = (gchar *)"audosrv"}};
-		GstElement westeros_video_sink = {.object = {.name = (gchar *)"westerossink0"}};
-		GstElement rialto_video_sink = {.object = {.name = (gchar *)"rialtomsevideosink0"}};
-		GstElement brcm_video_sink = {.object = {.name = (gchar *)"brcmvideosink0"}};
-		GstElement audio_sink = {.object = {.name = (gchar *)"amlhalasink0"}};
 		GstElement *p_video_sink = nullptr;
 		GstElement *p_audio_sink = &audio_sink;
 		GstPipeline *pipeline = GST_PIPELINE(&gst_element_pipeline);
@@ -170,6 +171,8 @@ public:
 		{
 			p_video_sink = &brcm_video_sink;
 		}
+		p_video_sink->object.parent = GST_OBJECT(&gst_element_bin);
+		p_audio_sink->object.parent = GST_OBJECT(&gst_element_bin);
 
 		mInterfaceGstPlayer->m_gstConfigParam->useWesterosSink = setup->usingWesteros;
 		mInterfaceGstPlayer->m_gstConfigParam->useRialtoSink = setup->usingRialto;
@@ -295,13 +298,9 @@ public:
 		}
 		EXPECT_CALL(*g_mockGLib, g_object_set(NotNull(), StrEq("show-video-window"), Matcher<int>(true))).Times(1);
 
-		EXPECT_CALL(*g_mockGStreamer, gst_object_replace(NotNull(),NotNull()))
-			.WillOnce(DoAll(
-				SetArgPointee<0>(GST_OBJECT(p_video_sink)),
-				Return(1)));
-
 		// Call the bus_sync_handler function with video sink READY -> PAUSED
 		bus_sync_func(&bus, &sync_message, mInterfaceGstPlayer);
+		ASSERT_EQ(mInterfaceGstPlayer->GetPrivatePlayer()->gstPrivateContext->video_sink, p_video_sink);
 
 		sync_message = {.type = GST_MESSAGE_STATE_CHANGED, .src = GST_OBJECT(p_audio_sink) };
 
@@ -319,6 +318,7 @@ public:
 
 		// Call the bus_sync_handler function with audio sink READY -> PAUSED
 		bus_sync_func(&bus, &sync_message, mInterfaceGstPlayer);
+		ASSERT_EQ(mInterfaceGstPlayer->GetPrivatePlayer()->gstPrivateContext->audio_sink, p_audio_sink);
 
 		GstMessage bus_message = {.type = GST_MESSAGE_STATE_CHANGED, .src = GST_OBJECT(&gst_element_pipeline) };
 
