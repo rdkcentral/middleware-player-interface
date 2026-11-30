@@ -97,6 +97,7 @@ void ClearKeySession::setKeyId(const char* keyId, int32_t keyIDLen)
 	{
 		MW_LOG_ERR("ClearKeySession: ERROR : Failed to allocate m_keyId");
 		m_keyIdLen = 0;
+		m_eKeyState = KEY_ERROR;
 	}
 }
 
