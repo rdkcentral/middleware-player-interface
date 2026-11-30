@@ -197,9 +197,11 @@ void PacketSender::senderTask()
     size_t drainRemaining = 0;
     while (true)
     {
-        mCv.wait(lock, [this] {
-            return !mPacketQueue.empty() || !running.load();
-        });
+        // Explicit loop instead of a wait() predicate so every mPacketQueue access is visibly made under 'lock'
+        while (mPacketQueue.empty() && running.load())
+        {
+            mCv.wait(lock);
+        }
 
         // On shutdown drain only what was pending, so late producers cannot keep Close() waiting
         if (!running.load() && !stopping)

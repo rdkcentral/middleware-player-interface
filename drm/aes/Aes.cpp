@@ -224,7 +224,9 @@ DrmReturn AesDec::SetDecryptInfo(const struct DrmInfo *drmInfo, int acquireKeyWa
 	// Join outside mMutex (the worker needs it); re-check since another caller may start a new worker meanwhile
 	while (licenseAcquisitionThreadId.joinable())
 	{
-		std::thread previousAcquisitionThread = std::move(licenseAcquisitionThreadId);
+		// swap (not move) so the member is left empty without a moved-from access
+		std::thread previousAcquisitionThread;
+		previousAcquisitionThread.swap(licenseAcquisitionThreadId);
 		lock.unlock();
 		previousAcquisitionThread.join();
 		lock.lock();
@@ -369,7 +371,8 @@ void AesDec::Release()
 	}
 	while (licenseAcquisitionThreadId.joinable())
 	{
-		std::thread acquisitionThread = std::move(licenseAcquisitionThreadId);
+		std::thread acquisitionThread;
+		acquisitionThread.swap(licenseAcquisitionThreadId);
 		lock.unlock();
 		acquisitionThread.join();
 		lock.lock();
