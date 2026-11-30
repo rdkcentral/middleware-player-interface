@@ -371,6 +371,37 @@ int ClearKeySession::processDRMKey(DrmData* key, uint32_t timeout)
 }
 
 /**
+ * @brief Validate that the subsample table is complete and its ranges fit the sample buffer.
+ */
+static bool ValidateSubSamples(GstByteReader *reader, unsigned subSampleCount, gsize bufferSize)
+{
+	bool valid = true;
+	uint64_t totalBytes = 0;
+	uint16_t nBytesClear = 0;
+	uint32_t nBytesEncrypted = 0;
+
+	for (unsigned i = 0; i < subSampleCount; i++)
+	{
+		if (!gst_byte_reader_get_uint16_be(reader, &nBytesClear)
+				|| !gst_byte_reader_get_uint32_be(reader, &nBytesEncrypted))
+		{
+			MW_LOG_ERR("ClearKeySession: ERROR : Subsample table truncated, entry %u of %u", i, subSampleCount);
+			valid = false;
+			break;
+		}
+		totalBytes += (uint64_t)nBytesClear + nBytesEncrypted;
+		if (totalBytes > bufferSize)
+		{
+			MW_LOG_ERR("ClearKeySession: ERROR : Subsample ranges exceed buffer size %zu at entry %u", (size_t)bufferSize, i);
+			valid = false;
+			break;
+		}
+	}
+	gst_byte_reader_set_pos(reader, 0);
+	return valid;
+}
+
+/**
  * @brief Function to decrypt stream.
  */
 int ClearKeySession::decrypt(GstBuffer* keyIDBuffer, GstBuffer* ivBuffer, GstBuffer* buffer, unsigned subSampleCount,
@@ -436,41 +467,43 @@ int ClearKeySession::decrypt(GstBuffer* keyIDBuffer, GstBuffer* ivBuffer, GstBuf
 			// we need to call decrypt once for all encrypted bytes.
 			if (subSampleCount > 0)
 			{
-				pbData = (uint8_t *) malloc(sizeof(uint8_t) * bufferMap.size);
-				uint8_t *pbCurrTarget = (uint8_t *) pbData;
-				uint32_t iCurrSource = 0;
-				uint32_t iCurrTarget = 0;
-
-		        for (int i = 0; pbData != NULL && i < subSampleCount; i++)
-			{
-					if (!gst_byte_reader_get_uint16_be(reader, &nBytesClear)
-							|| !gst_byte_reader_get_uint32_be(reader, &nBytesEncrypted))
+				if (ValidateSubSamples(reader, subSampleCount, bufferMap.size))
+				{
+					pbData = (uint8_t *) malloc(sizeof(uint8_t) * bufferMap.size);
+					if (!pbData)
 					{
-						MW_LOG_ERR("ClearKeySession: ERROR : Failed to read from subsamples reader");
-						cbData = 0;
-						break;
+						MW_LOG_ERR("ClearKeySession: ERROR : Failed to allocate %zu bytes", (size_t)bufferMap.size);
 					}
-					// Reject subsample sizes that would read/write past the mapped buffer bounds.
-					if ((uint64_t)iCurrSource + nBytesClear + nBytesEncrypted > bufferMap.size ||
-						(uint64_t)cbData + nBytesEncrypted > bufferMap.size)
+				}
+				if (pbData)
+				{
+					uint8_t *pbCurrTarget = (uint8_t *) pbData;
+					uint32_t iCurrSource = 0;
+
+					for (int i = 0; i < subSampleCount; i++)
 					{
-						MW_LOG_ERR("ClearKeySession: ERROR : Subsample size exceeds buffer bounds");
-						cbData = 0;
-						break;
+						if (!gst_byte_reader_get_uint16_be(reader, &nBytesClear)
+								|| !gst_byte_reader_get_uint32_be(reader, &nBytesEncrypted))
+						{
+							MW_LOG_ERR("ClearKeySession: ERROR : Failed to read from subsamples reader");
+							cbData = 0;
+							retVal = 1;
+							break;
+						}
+
+						// Skip the clear byte range from source buffer.
+						iCurrSource += nBytesClear;
+
+						// Copy cipher bytes from f_pbData to target buffer.
+						memcpy(pbCurrTarget, (uint8_t*) bufferMap.data + iCurrSource, nBytesEncrypted);
+
+						// Adjust current pointer of target buffer.
+						pbCurrTarget += nBytesEncrypted;
+
+						// Adjust current offset of source buffer.
+						iCurrSource += nBytesEncrypted;
+						cbData += nBytesEncrypted;
 					}
-
-					// Skip the clear byte range from source buffer.
-					iCurrSource += nBytesClear;
-
-					// Copy cipher bytes from f_pbData to target buffer.
-					memcpy(pbCurrTarget, (uint8_t*) bufferMap.data + iCurrSource, nBytesEncrypted);
-
-					// Adjust current pointer of target buffer.
-					pbCurrTarget += nBytesEncrypted;
-
-					// Adjust current offset of source buffer.
-					iCurrSource += nBytesEncrypted;
-					cbData += nBytesEncrypted;
 				}
 			}
 	        else
@@ -494,7 +527,6 @@ int ClearKeySession::decrypt(GstBuffer* keyIDBuffer, GstBuffer* ivBuffer, GstBuf
 					gst_byte_reader_set_pos(reader, 0);
 					uint8_t *pbCurrTarget = bufferMap.data;
 					uint32_t iCurrSource = 0;
-					uint32_t iCurrTarget = 0;
 
 			        for (int i = 0; i < subSampleCount; i++)
 			        {
@@ -505,24 +537,13 @@ int ClearKeySession::decrypt(GstBuffer* keyIDBuffer, GstBuffer* ivBuffer, GstBuf
 							retVal = 1;
 							break;
 						}
-						
-						// Reject subsample sizes that would read/write past the mapped buffer bounds.
-						if ((uint64_t)iCurrTarget + nBytesClear + nBytesEncrypted > bufferMap.size ||
-							(uint64_t)iCurrSource + nBytesEncrypted > cbData)
-						{
-							MW_LOG_ERR("ClearKeySession: ERROR : Subsample size exceeds buffer bounds");
-							retVal = 1;
-							break;
-						}
 
 						// Skip the clear byte range from target buffer.
 						pbCurrTarget += nBytesClear;
-						iCurrTarget += nBytesClear;
 						memcpy(pbCurrTarget, pbData + iCurrSource, nBytesEncrypted);
-						
+
 						// Adjust current pointer of target buffer.
 						pbCurrTarget += nBytesEncrypted;
-						iCurrTarget += nBytesEncrypted;
 
 						// Adjust current offset of source buffer.
 						iCurrSource += nBytesEncrypted;

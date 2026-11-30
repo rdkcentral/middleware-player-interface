@@ -34,8 +34,24 @@
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>
 #include <openssl/err.h>
+#include <array>
+#include <cstring>
+#include <memory>
 #include <stdio.h>
+#include <vector>
 #include "ClearKeyDrmSession.h"
+
+using GstBufferPtr = std::unique_ptr<GstBuffer, void (*)(GstBuffer*)>;
+
+static GstBufferPtr createBuffer(const uint8_t* data, gsize size)
+{
+	GstBufferPtr buffer(gst_buffer_new_allocate(nullptr, size, nullptr), gst_buffer_unref);
+	if (buffer)
+	{
+		gst_buffer_fill(buffer.get(), 0, data, size);
+	}
+	return buffer;
+}
 
 class ClearKeyDrmSessionTests : public ::testing::Test
 {
@@ -470,6 +486,76 @@ TEST_F(ClearKeyDrmSessionTests, ValidDecryptionWithNonZeroSubSampleCount)
 
     std::cout<<"Exiting ValidDecryptionWithNonZeroSubSampleCount test"<<std::endl;
 }
+
+TEST_F(ClearKeyDrmSessionTests, RejectsMalformedSubsampleTables)
+{
+	const std::array<uint8_t, 16> iv = {};
+	const std::array<uint8_t, 18> sample = {};
+	const std::vector<std::vector<uint8_t>> tables = {
+		{0x00, 0x02, 0x00, 0x00, 0x00},
+		{0x00, 0x03, 0x00, 0x00, 0x00, 0x10},
+		{0x00, 0x00, 0x00, 0x00, 0x00, 0x0a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x09}
+	};
+	const std::array<unsigned, 3> sampleCounts = {1, 1, 2};
+	ClearKeySession session;
+
+	for (size_t i = 0; i < tables.size(); ++i)
+	{
+		auto ivBuffer = createBuffer(iv.data(), iv.size());
+		auto sampleBuffer = createBuffer(sample.data(), sample.size());
+		auto subsamplesBuffer = createBuffer(tables[i].data(), tables[i].size());
+		ASSERT_NE(ivBuffer.get(), nullptr);
+		ASSERT_NE(sampleBuffer.get(), nullptr);
+		ASSERT_NE(subsamplesBuffer.get(), nullptr);
+
+		EXPECT_NE(session.decrypt(nullptr, ivBuffer.get(), sampleBuffer.get(), sampleCounts[i],
+				subsamplesBuffer.get(), nullptr), 0) << "malformed table case " << i;
+	}
+}
+
+TEST_F(ClearKeyDrmSessionTests, DecryptsMixedSubsampleEndingAtBufferBoundary)
+{
+	const std::array<uint8_t, 16> iv = {
+		0xf0, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7,
+		0xf8, 0xf9, 0xfa, 0xfb, 0xfc, 0xfd, 0xfe, 0xff
+	};
+	const std::array<uint8_t, 18> sample = {
+		0xaa, 0xbb, 0x87, 0x4d, 0x61, 0x91, 0xb6, 0x20, 0xe3,
+		0x26, 0x1b, 0xef, 0x68, 0x64, 0x99, 0x0d, 0xb6, 0xce
+	};
+	const std::array<uint8_t, 6> subsamples = {0x00, 0x02, 0x00, 0x00, 0x00, 0x10};
+	const std::array<uint8_t, 18> expected = {
+		0xaa, 0xbb, 0x6b, 0xc1, 0xbe, 0xe2, 0x2e, 0x40, 0x9f,
+		0x96, 0xe9, 0x3d, 0x7e, 0x11, 0x73, 0x93, 0x17, 0x2a
+	};
+	const std::string keyId = "1234567890abcdef";
+	const std::string licenseJson =
+		"{\"keys\":[{\"k\":\"K34VFiiu0qar9xWICc9PPA\",\"kid\":\"MTIzNDU2Nzg5MGFiY2RlZg\"}]}";
+	ClearKeySession session;
+	session.setKeyId(keyId.c_str(), static_cast<int32_t>(keyId.size()));
+	std::string destinationURL;
+	DrmData* challenge = session.generateKeyRequest(destinationURL, 1000);
+	ASSERT_NE(challenge, nullptr);
+	delete challenge;
+	DrmData license(licenseJson.c_str(), licenseJson.size());
+	ASSERT_EQ(session.processDRMKey(&license, 1000), 1);
+
+	auto ivBuffer = createBuffer(iv.data(), iv.size());
+	auto sampleBuffer = createBuffer(sample.data(), sample.size());
+	auto subsamplesBuffer = createBuffer(subsamples.data(), subsamples.size());
+	ASSERT_NE(ivBuffer.get(), nullptr);
+	ASSERT_NE(sampleBuffer.get(), nullptr);
+	ASSERT_NE(subsamplesBuffer.get(), nullptr);
+
+	EXPECT_EQ(session.decrypt(nullptr, ivBuffer.get(), sampleBuffer.get(), 1,
+			subsamplesBuffer.get(), nullptr), 0);
+
+	GstMapInfo mapped = GST_MAP_INFO_INIT;
+	ASSERT_TRUE(gst_buffer_map(sampleBuffer.get(), &mapped, GST_MAP_READ));
+	EXPECT_EQ(std::memcmp(mapped.data, expected.data(), expected.size()), 0);
+	gst_buffer_unmap(sampleBuffer.get(), &mapped);
+}
+
 /**
  * @brief Verify that the decrypt API successfully handles a decryption request when subSampleCount is zero
  *

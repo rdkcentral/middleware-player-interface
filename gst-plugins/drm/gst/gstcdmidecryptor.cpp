@@ -949,7 +949,7 @@ static gboolean gst_cdmidecryptor_sink_event(GstBaseTransform * trans,
 
 		g_mutex_lock(&cdmidecryptor->mutex);
 		GST_DEBUG_OBJECT(cdmidecryptor, "\n acquired lock for mutex\n");
-               	std::shared_ptr<void> e;
+		std::shared_ptr<void> e;
 		if (cdmidecryptor->sessionManager->DrmMetaDataCb)
 		{
 			e = cdmidecryptor->sessionManager->DrmMetaDataCb();
