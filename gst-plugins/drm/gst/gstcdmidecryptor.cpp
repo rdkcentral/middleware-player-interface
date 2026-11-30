@@ -26,6 +26,7 @@
 #include <stdio.h>
 #include "DrmConstants.h"
 #include "SocInterface.h"
+#include "PlayerLogManager.h"
 
 GST_DEBUG_CATEGORY_STATIC ( gst_cdmidecryptor_debug_category);
 #define GST_CAT_DEFAULT  gst_cdmidecryptor_debug_category
@@ -547,6 +548,9 @@ static GstFlowReturn gst_cdmidecryptor_transform_ip(
 					&& cdmidecryptor->drmSession->AcquireForUse())
 			{
 				errorCode = cdmidecryptor->drmSession->decrypt(keyIDBuffer, ivBuffer, buffer, subSampleCount, subsamplesBuffer, cdmidecryptor->sinkCaps);
+				GST_WARNING_OBJECT(cdmidecryptor, "CDMI_DECRYPT: errorCode=%d (0=SUCCESS, 4427=HDCP_OUTPUT_PROTECTION_FAILURE, other=DECRYPT_FAILURE)", errorCode);
+				MW_LOG_MIL("CDMI_DECRYPT: errorCode=%d (0=SUCCESS, 4427=HDCP_OUTPUT_PROTECTION_FAILURE, other=DECRYPT_FAILURE)", errorCode);
+				fprintf(stderr, "CDMI_DECRYPT: errorCode=%d (0=SUCCESS, 4427=HDCP_OUTPUT_PROTECTION_FAILURE, other=DECRYPT_FAILURE)\n", errorCode);
 				cdmidecryptor->drmSession->ReleaseAfterUse();
 			}
 			else
@@ -694,6 +698,10 @@ static GstFlowReturn gst_cdmidecryptor_transform_ip(
 		goto free_resources;
 	}
 	errorCode = cdmidecryptor->drmSession->decrypt(keyIDBuffer, ivBuffer, buffer, subSampleCount, subsamplesBuffer, cdmidecryptor->sinkCaps);
+	GST_WARNING_OBJECT(cdmidecryptor, "CDMI_DECRYPT: errorCode=%d (0=SUCCESS, 4427=HDCP_OUTPUT_PROTECTION_FAILURE, other=DECRYPT_FAILURE)", errorCode);
+	MW_LOG_MIL("CDMI_DECRYPT: errorCode=%d (0=SUCCESS, 4427=HDCP_OUTPUT_PROTECTION_FAILURE, other=DECRYPT_FAILURE)", errorCode);
+	fprintf(stderr, "CDMI_DECRYPT: errorCode=%d (0=SUCCESS, 4427=HDCP_OUTPUT_PROTECTION_FAILURE, other=DECRYPT_FAILURE)\n", errorCode);
+	fflush(stderr);
 	cdmidecryptor->drmSession->ReleaseAfterUse();
 
 	cdmidecryptor->streamEncrypted = true;
