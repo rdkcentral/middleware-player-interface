@@ -19,6 +19,11 @@
 
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <future>
+#include <thread>
 #include <vector>
 #include <memory>
 #include "DrmSessionManager.h"
@@ -27,6 +32,7 @@
 #include "opencdmsessionadapter.h"
 #include "MockOpenCdmSessionAdapter.h"
 #include "DrmCallbacks.h"
+#include "MockDrmCallbacks.h"
 #include "MockDrmSessionFactory.h"
 #include "MockDrmSession.h"
 #include "DrmHelper.h"
@@ -298,6 +304,121 @@ TEST_F(DrmSessionManagerComplexTests, WatermarkCallbackPreservesUuidSessionId)
 	mDrmSessionManager->watermarkSessionHandlerWrapper(sessionId, 200, system);
 	EXPECT_EQ(callbackCount, 1);
 	mDrmSessionManager.reset();
+}
+
+TEST_F(DrmSessionManagerComplexTests, ClearSessionDataWaitsForLicenseCallback)
+{
+	const std::vector<uint8_t> keyId = {0x01, 0x02, 0x03, 0x04};
+	static const std::string sessionSystemId = "ocdmkeysystem";
+	auto drmHelper = CreateMockDrmHelper("com.widevine.alpha");
+	ON_CALL(*drmHelper, ocdmSystemId()).WillByDefault(ReturnRef(sessionSystemId));
+	ON_CALL(*drmHelper, getKey(_)).WillByDefault(Invoke([&](std::vector<uint8_t>& key) { key = keyId; }));
+	ON_CALL(*drmHelper, getKeys(_)).WillByDefault(Invoke([&](std::map<int, std::vector<uint8_t>>& keys) { keys[0] = keyId; }));
+	ON_CALL(*drmHelper, createInitData(_)).WillByDefault(Invoke([](std::vector<uint8_t>& initData) { initData = {0x01}; }));
+	ON_CALL(*g_mockOpenCdmSessionAdapter, getState()).WillByDefault(Return(KEY_INIT));
+
+	KeyIdEntries entries;
+	KeyIdEntry entry;
+	entry.keyId = keyId;
+	entries.data.push_back(entry);
+	mDrmSessionManager->AddKeyIdEntryToCache(0, entries);
+	mDrmSessionManager->drmSessionContexts[0].data = keyId;
+	mDrmSessionManager->drmSessionContexts[0].drmSession = new OCDMSessionAdapter(drmHelper, nullptr);
+
+	mDrmSessionManager->RegisterHandleContentProtectionCb(
+		[](DrmHelperPtr, int, const std::vector<uint8_t>&, int) { return std::string(); });
+	mDrmSessionManager->RegisterProfilingUpdateCb([] {});
+
+	std::mutex callbackMutex;
+	std::condition_variable callbackCondition;
+	bool callbackEntered = false;
+	bool releaseCallback = false;
+	mDrmSessionManager->RegisterLicenseDataCb(
+		[&](int&, DrmHelperPtr, int, int&, GstMediaType, void*, bool) {
+			std::unique_lock<std::mutex> lock(callbackMutex);
+			callbackEntered = true;
+			callbackCondition.notify_all();
+			callbackCondition.wait(lock, [&] { return releaseCallback; });
+			return KEY_READY;
+		});
+
+	MockDrmCallbacks callbacks;
+	std::atomic<bool> createSucceeded{false};
+	std::thread createThread([&] {
+		int responseCode = 0;
+		int err = 0;
+		createSucceeded = mDrmSessionManager->createDrmSession(responseCode, err, drmHelper, &callbacks, 0, nullptr) != nullptr;
+	});
+
+	bool reachedLicenseCallback = false;
+	{
+		std::unique_lock<std::mutex> lock(callbackMutex);
+		reachedLicenseCallback = callbackCondition.wait_for(lock, std::chrono::seconds(2), [&] { return callbackEntered; });
+	}
+	if (!reachedLicenseCallback)
+	{
+		{
+			std::lock_guard<std::mutex> lock(callbackMutex);
+			releaseCallback = true;
+		}
+		callbackCondition.notify_all();
+		createThread.join();
+		mDrmSessionManager->clearSessionData();
+		FAIL() << "createDrmSession did not reach its license callback";
+		return;
+	}
+
+	std::promise<void> cleanupStarted;
+	std::promise<void> cleanupFinished;
+	auto cleanupFinishedFuture = cleanupFinished.get_future();
+	std::thread cleanupThread([&] {
+		cleanupStarted.set_value();
+		mDrmSessionManager->clearSessionData();
+		cleanupFinished.set_value();
+	});
+	cleanupStarted.get_future().wait();
+	const bool cleanupWaitedForLicense = cleanupFinishedFuture.wait_for(std::chrono::milliseconds(100)) == std::future_status::timeout;
+
+	{
+		std::lock_guard<std::mutex> lock(callbackMutex);
+		releaseCallback = true;
+	}
+	callbackCondition.notify_all();
+	createThread.join();
+	cleanupThread.join();
+
+	EXPECT_TRUE(cleanupWaitedForLicense);
+	EXPECT_TRUE(createSucceeded.load());
+	EXPECT_EQ(mDrmSessionManager->drmSessionContexts[0].drmSession, nullptr);
+	EXPECT_TRUE(mDrmSessionManager->drmSessionContexts[0].data.empty());
+}
+
+TEST_F(DrmSessionManagerComplexTests, ClearSessionDataWaitsForSlotMutex)
+{
+	auto drmHelper = CreateMockDrmHelper("com.widevine.alpha");
+	auto session = std::make_unique<OCDMSessionAdapter>(drmHelper, nullptr);
+	auto& context = mDrmSessionManager->drmSessionContexts[0];
+	context.data = {0x01, 0x02, 0x03, 0x04};
+	context.drmSession = session.release();
+	std::unique_lock<std::mutex> slotLock(context.sessionMutex);
+
+	std::promise<void> cleanupStarted;
+	std::promise<void> cleanupFinished;
+	auto cleanupFinishedFuture = cleanupFinished.get_future();
+	std::thread cleanupThread([&] {
+		cleanupStarted.set_value();
+		mDrmSessionManager->clearSessionData();
+		cleanupFinished.set_value();
+	});
+	cleanupStarted.get_future().wait();
+	const bool cleanupWaitedForSlot = cleanupFinishedFuture.wait_for(std::chrono::milliseconds(100)) == std::future_status::timeout;
+
+	slotLock.unlock();
+	cleanupThread.join();
+
+	EXPECT_TRUE(cleanupWaitedForSlot);
+	EXPECT_EQ(context.drmSession, nullptr);
+	EXPECT_TRUE(context.data.empty());
 }
 
 /**
@@ -754,7 +875,7 @@ TEST_F(DrmSessionManagerComplexTests, ValidateMultiKeySlot_RealWidevinePssh_Thre
 	usableKeys.push_back(RawKeyToKeyId(binaryKey3.data(), binaryKey3.size()));
 	
 	EXPECT_CALL(*g_mockOpenCdmSessionAdapter, getUsableKeys())
-		.WillRepeatedly(ReturnRef(usableKeys));
+		.WillRepeatedly(Return(usableKeys));
 	
 	// Validate with first key (should match after dash normalization)
 	bool result = mDrmSessionManager->ValidateMultiKeySlot(keyIDs[0], 0);
@@ -850,7 +971,7 @@ TEST_F(DrmSessionManagerComplexTests, ValidateMultiKeySlot_CreateDrmHelperFromIn
 	usableKeys.push_back(expectedKeyIdAscii);
 	
 	EXPECT_CALL(*g_mockOpenCdmSessionAdapter, getUsableKeys())
-		.WillRepeatedly(ReturnRef(usableKeys));
+		.WillRepeatedly(Return(usableKeys));
 	
 	// Validate slot
 	bool result = mDrmSessionManager->ValidateMultiKeySlot(keyIDs[0], 0);
@@ -1008,7 +1129,7 @@ TEST_F(DrmSessionManagerComplexTests, CreateDrmHelperFromInitData_MultipleKeys_C
 	usableKeys.push_back(RawKeyToKeyId(expectedSdKey.data(), expectedSdKey.size()));
 	
 	EXPECT_CALL(*g_mockOpenCdmSessionAdapter, getUsableKeys())
-		.WillRepeatedly(ReturnRef(usableKeys));
+		.WillRepeatedly(Return(usableKeys));
 	
 	// Validate with HD key (second key) - should succeed
 	bool result = mDrmSessionManager->ValidateMultiKeySlot(keyIDs[1], 0);
@@ -1086,7 +1207,7 @@ TEST_F(DrmSessionManagerComplexTests, InitDataFlow_EndToEnd_CreateHelperAndValid
 	usableKeys.push_back(RawKeyToKeyId(keyBinary.data(), keyBinary.size()));
 	
 	EXPECT_CALL(*g_mockOpenCdmSessionAdapter, getUsableKeys())
-		.WillRepeatedly(ReturnRef(usableKeys));
+		.WillRepeatedly(Return(usableKeys));
 	
 	// Step 9: Validate slot
 	bool validationResult = mDrmSessionManager->ValidateMultiKeySlot(keyIDs[0], 0);
@@ -1142,7 +1263,7 @@ TEST_F(DrmSessionManagerComplexTests, ValidateMultiKeySlot_RealWidevinePssh_Thre
 	usableKeys.push_back(RawKeyToKeyId(binaryKey.data(), binaryKey.size()));
 	
 	EXPECT_CALL(*g_mockOpenCdmSessionAdapter, getUsableKeys())
-		.WillRepeatedly(ReturnRef(usableKeys));
+		.WillRepeatedly(Return(usableKeys));
 	
 	// Validate
 	bool result = mDrmSessionManager->ValidateMultiKeySlot(keyIDs[0], 0);
@@ -1204,7 +1325,7 @@ TEST_F(DrmSessionManagerComplexTests, ValidateMultiKeySlot_RealWidevinePssh_Sing
 	usableKeys.push_back(RawKeyToKeyId(binaryKey.data(), binaryKey.size()));
 	
 	EXPECT_CALL(*g_mockOpenCdmSessionAdapter, getUsableKeys())
-		.WillRepeatedly(ReturnRef(usableKeys));
+		.WillRepeatedly(Return(usableKeys));
 	
 	// Validate
 	bool result = mDrmSessionManager->ValidateMultiKeySlot(keyIDs[0], 0);
@@ -1260,7 +1381,7 @@ TEST_F(DrmSessionManagerComplexTests, ValidateMultiKeySlot_RealWidevinePssh_Part
 	usableKeys.push_back(RawKeyToKeyId(binaryKey3.data(), binaryKey3.size()));
 	
 	EXPECT_CALL(*g_mockOpenCdmSessionAdapter, getUsableKeys())
-		.WillRepeatedly(ReturnRef(usableKeys));
+		.WillRepeatedly(Return(usableKeys));
 	
 	// Validate with second key (should succeed as it's in usableKeys)
 	bool result = mDrmSessionManager->ValidateMultiKeySlot(keyIDs[1], 0);

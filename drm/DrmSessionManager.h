@@ -226,6 +226,11 @@ public:
 	
 	/**
 	 *  @fn DrmSessionManager
+	 *  @brief creator defaults to null (no injection) rather than being a
+	 *         separate overload: a distinct 3-arg symbol would let a
+	 *         prebuilt binary compiled before m_sessionCreator existed link
+	 *         successfully against this header's larger layout and silently
+	 *         heap-corrupt on construction, instead of failing to compile.
 	 */
 	DrmSessionManager(int maxDrmSessions, void *player, std::function<void(const std::string&, uint32_t, const std::string&)> watermarkSessionUpdateCallback, DrmSessionCreator creator = nullptr);
 	/**
@@ -519,12 +524,12 @@ public:
         /**
 	 * @brief Configuration parameters needed from Player
 	 */
-        void UpdateDRMConfig(
+	void UpdateDRMConfig(
                        bool useSecManager,
                        bool enablePROutputProtection,
                        bool propagateURIParam,
                        bool isFakeTune,
-		       bool wideVineKIDWorkaround);
+                       bool wideVineKIDWorkaround);
 
 
 };
