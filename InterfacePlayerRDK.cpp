@@ -1149,11 +1149,11 @@ static bool HandleOutputProtectionMessage(GstMessage *msg, InterfacePlayerRDK *p
 	}
 	if (restricted == privatePlayer->gstPrivateContext->outputProtectionRestricted)
 	{
-		MW_LOG_INFO("Ignoring duplicate output protection state %s", state ? state : "null");
+		MW_LOG_INFO("Ignoring duplicate output protection state %s", state);
 		return true;
 	}
 	privatePlayer->gstPrivateContext->outputProtectionRestricted = restricted;
-	MW_LOG_WARN("Output protection %s (media-type %s), %s", state ? state : "null", mediaType ? mediaType : "unknown",
+	MW_LOG_WARN("Output protection %s (media-type %s), %s", state, mediaType ? mediaType : "unknown",
 				restricted ? "protected frames are dropped until HDCP recovers" : "waiting for HDCPProtectionFailure to retune");
 
 	BusEventData busEvent;
@@ -1161,7 +1161,7 @@ static bool HandleOutputProtectionMessage(GstMessage *msg, InterfacePlayerRDK *p
 	busEvent.setPlaybackRate = false;
 	busEvent.receivedFirstFrame = false;
 	busEvent.msgType = MESSAGE_APPLICATION;
-	busEvent.msg = std::string("rialto-output-protection, state=") + (state ? state : "unknown");
+	busEvent.msg = std::string("rialto-output-protection, state=") + state;
 	busEvent.dbg_info = "N/A";
 	pInterfacePlayerRDK->busMessageCallback(std::move(busEvent));
 	return true;
