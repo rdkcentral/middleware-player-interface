@@ -1860,10 +1860,13 @@ TEST_F(InterfacePlayerTests, GstGetPositionMilliseconds)
 	mPlayerContext->pipelineState = GST_STATE_PLAYING;
 	mPlayerContext->paused = false;
 	mPlayerContext->segmentStart = -1;
+	mPlayerContext->stream[eGST_MEDIATYPE_VIDEO].source = &gst_element_pipeline;
 	EXPECT_CALL(*g_mockGStreamer, gst_element_query(_,_)).WillRepeatedly(Return(FALSE));
 	EXPECT_EQ(mInterfaceGstPlayer->GetPositionMilliseconds(), 0);
 
 	EXPECT_CALL(*g_mockGStreamer, gst_element_query(_,_)).Times(2).WillOnce(Return(TRUE)).WillOnce(Return(FALSE));
+	EXPECT_CALL(*g_mockGStreamer, gst_query_parse_segment(_, _, _, _, _))
+		.WillOnce(SetArgPointee<3>(0));
 	EXPECT_EQ(mInterfaceGstPlayer->GetPositionMilliseconds(), 0);
 
 	mPlayerContext->segmentStart = 1;
@@ -1879,6 +1882,80 @@ TEST_F(InterfacePlayerTests, GstGetPositionMilliseconds)
 		.WillOnce(DoAll(SetArgPointee<2>(pos), Return()));
 	EXPECT_CALL(*g_mockGStreamer, gst_element_query(_,_)).Times(2).WillOnce(Return(FALSE)).WillOnce(Return(TRUE));
 	EXPECT_EQ(mInterfaceGstPlayer->GetPositionMilliseconds(), 5); // (5000000/1000000)  * 4
+}
+
+TEST_F(InterfacePlayerTests, GetPositionMilliseconds_RetainsSourceDuringSegmentQuery)
+{
+	GstElement appsrc{};
+	GCallback callback = nullptr;
+	mPlayerConfigParams->media = eGST_MEDIAFORMAT_DASH;
+	EXPECT_CALL(*g_mockGLib, g_signal_connect_data(_, _, _, _, _, _))
+		.WillRepeatedly(Return(1));
+	EXPECT_CALL(*g_mockGLib, g_signal_connect_data(&gst_element_bin, StrEq("deep-notify::source"),
+		_, mInterfaceGstPlayer, _, _))
+		.WillOnce(DoAll(SaveArg<2>(&callback), Return(1)));
+	ASSERT_EQ(mInterfaceGstPlayer->SetupStream(eGST_MEDIATYPE_VIDEO, mInterfaceGstPlayer, ""), 0);
+	ASSERT_NE(callback, nullptr);
+	GParamSpec property{};
+	property.name = const_cast<gchar*>("source");
+	auto notify = reinterpret_cast<void (*)(GObject*, GObject*, GParamSpec*, void*)>(callback);
+	mPlayerContext->pipeline = &gst_element_pipeline;
+	mPlayerContext->positionQuery = &query;
+	mPlayerContext->pipelineState = GST_STATE_PLAYING;
+	mPlayerContext->rate = 1;
+	auto* video = &mPlayerContext->stream[eGST_MEDIATYPE_VIDEO];
+
+	for (bool querySucceeds : {false, true})
+	{
+		SCOPED_TRACE(querySucceeds);
+		video->source = &appsrc;
+		mPlayerContext->segmentStart = -1;
+		int references = 1;
+		EXPECT_CALL(*g_mockGStreamer, gst_object_ref(&appsrc))
+			.WillOnce([&](gpointer source) { ++references; return source; });
+		EXPECT_CALL(*g_mockGStreamer, gst_object_unref(&appsrc))
+			.Times(2).WillRepeatedly([&](gpointer) { --references; });
+		EXPECT_CALL(*g_mockGLib, g_object_get(&gst_element_bin, StrEq("source"), ::testing::A<gpointer*>()))
+			.WillOnce(SetArgPointee<2>(static_cast<gpointer>(nullptr)));
+		EXPECT_CALL(*g_mockGStreamer, gst_element_query(&appsrc, _))
+			.WillOnce([&](GstElement*, GstQuery*) {
+				notify(G_OBJECT(&gst_element_bin), G_OBJECT(&gst_element_bin), &property, mInterfaceGstPlayer);
+				EXPECT_EQ(references, 1);
+				return querySucceeds;
+			});
+		if (querySucceeds)
+		{
+			EXPECT_CALL(*g_mockGStreamer, gst_query_parse_segment(_, _, _, _, _))
+				.WillOnce(SetArgPointee<3>(2 * GST_SECOND));
+		}
+		EXPECT_CALL(*g_mockGStreamer, gst_element_query(&gst_element_bin, &query)).WillOnce(Return(TRUE));
+		EXPECT_CALL(*g_mockGStreamer, gst_query_parse_position(&query, _, _))
+			.WillOnce(SetArgPointee<2>(5 * GST_SECOND));
+
+		EXPECT_EQ(mInterfaceGstPlayer->GetPositionMilliseconds(), querySucceeds ? 3000 : 5000);
+		EXPECT_EQ(mPlayerContext->segmentStart, querySucceeds ? 2000 : -1);
+		EXPECT_EQ(references, 0);
+		EXPECT_EQ(video->source, nullptr);
+		::testing::Mock::VerifyAndClearExpectations(g_mockGStreamer);
+	}
+}
+
+TEST_F(InterfacePlayerTests, GetPositionMilliseconds_SkipsSegmentQueryWithoutSource)
+{
+	mPlayerContext->pipeline = &gst_element_pipeline;
+	mPlayerContext->positionQuery = &query;
+	mPlayerContext->pipelineState = GST_STATE_PLAYING;
+	mPlayerContext->rate = 1;
+	mPlayerContext->segmentStart = -1;
+	mPlayerContext->stream[eGST_MEDIATYPE_VIDEO].sinkbin = &gst_element_bin;
+	EXPECT_CALL(*g_mockGStreamer, gst_element_query(nullptr, _)).Times(0);
+	EXPECT_CALL(*g_mockGStreamer, gst_query_parse_segment(_, _, _, _, _)).Times(0);
+	EXPECT_CALL(*g_mockGStreamer, gst_element_query(&gst_element_bin, &query)).WillOnce(Return(TRUE));
+	EXPECT_CALL(*g_mockGStreamer, gst_query_parse_position(&query, _, _))
+		.WillOnce(SetArgPointee<2>(5 * GST_SECOND));
+
+	EXPECT_EQ(mInterfaceGstPlayer->GetPositionMilliseconds(), 5000);
+	EXPECT_EQ(mPlayerContext->segmentStart, -1);
 }
 
 TEST_F(InterfacePlayerTests, GstGetDurationMilliseconds_PipelineNull)
@@ -2289,6 +2366,107 @@ TEST_F(InterfacePlayerTests, SourceNotification_RemovalInvalidatesPublishedSourc
 	}
 }
 
+TEST_F(InterfacePlayerTests, SourceNotification_LookupInvalidatedByRemovalOrTeardown)
+{
+	for (bool tearDown : {false, true})
+	{
+		SCOPED_TRACE(tearDown);
+		GstElement appsrc{}, subtitlebin{}, staleSource{};
+		GCallback callback = ConnectCCSourceNotification(&appsrc, &subtitlebin);
+		ASSERT_NE(callback, nullptr);
+		const GstMediaType mediaType = eGST_MEDIATYPE_SUBTITLE;
+		GParamSpec property{};
+		property.name = const_cast<gchar*>("source");
+		auto notify = reinterpret_cast<void (*)(GObject*, GObject*, GParamSpec*, void*)>(callback);
+		EXPECT_CALL(*g_mockGLib, g_type_check_instance_is_a(_, _)).WillRepeatedly(Return(TRUE));
+		bool firstLookup = true;
+		EXPECT_CALL(*g_mockGLib, g_object_get(&subtitlebin, StrEq("source"), ::testing::A<gpointer*>()))
+			.Times(tearDown ? 1 : 2)
+			.WillRepeatedly([&](gpointer, const gchar*, gpointer* source) {
+				if (!firstLookup)
+				{
+					*source = nullptr;
+					return;
+				}
+				firstLookup = false;
+				*source = &staleSource;
+				if (tearDown)
+				{
+					mInterfaceGstPlayer->TearDownStream(mediaType);
+				}
+				else
+				{
+					notify(G_OBJECT(&subtitlebin), G_OBJECT(&subtitlebin), &property, mInterfaceGstPlayer);
+				}
+			});
+		EXPECT_CALL(*g_mockGStreamer, gst_app_src_set_stream_type(_, _)).Times(0);
+		EXPECT_CALL(*g_mockGStreamer, gst_object_ref(_)).Times(AnyNumber());
+		EXPECT_CALL(*g_mockGStreamer, gst_object_unref(_)).Times(AnyNumber());
+		EXPECT_CALL(*g_mockGStreamer, gst_object_ref(&staleSource)).Times(1);
+		EXPECT_CALL(*g_mockGStreamer, gst_object_unref(&staleSource)).Times(2);
+
+		notify(G_OBJECT(&subtitlebin), G_OBJECT(&subtitlebin), &property, mInterfaceGstPlayer);
+		EXPECT_EQ(mPlayerContext->stream[mediaType].source, nullptr);
+		EXPECT_FALSE(mInterfaceGstPlayer->IsSourceConfigured(mediaType));
+		::testing::Mock::VerifyAndClearExpectations(g_mockGStreamer);
+		::testing::Mock::VerifyAndClearExpectations(g_mockGLib);
+	}
+}
+
+TEST_F(InterfacePlayerTests, SourceNotification_IgnoredOnceTeardownStarts)
+{
+	GstElement appsrc{}, subtitlebin{};
+	GCallback callback = ConnectCCSourceNotification(&appsrc, &subtitlebin);
+	ASSERT_NE(callback, nullptr);
+	const GstMediaType mediaType = eGST_MEDIATYPE_SUBTITLE;
+	GParamSpec property{};
+	property.name = const_cast<gchar*>("source");
+	auto notify = reinterpret_cast<void (*)(GObject*, GObject*, GParamSpec*, void*)>(callback);
+	EXPECT_CALL(*g_mockGLib, g_object_get(&subtitlebin, StrEq("source"), ::testing::A<gpointer*>()))
+		.Times(0);
+	EXPECT_CALL(*g_mockGStreamer, gst_app_src_set_stream_type(_, _)).Times(0);
+	mInterfaceGstPlayer->TearDownCallback([&](bool starting, int type) {
+		if (starting)
+		{
+			EXPECT_EQ(type, mediaType);
+			notify(G_OBJECT(&subtitlebin), G_OBJECT(&subtitlebin), &property, mInterfaceGstPlayer);
+			EXPECT_FALSE(mInterfaceGstPlayer->IsSourceConfigured(mediaType));
+		}
+	});
+
+	mInterfaceGstPlayer->TearDownStream(mediaType);
+	EXPECT_EQ(mPlayerContext->stream[mediaType].source, nullptr);
+	EXPECT_FALSE(mInterfaceGstPlayer->IsSourceConfigured(mediaType));
+}
+
+TEST_F(InterfacePlayerTests, SourceNotification_StaleRemovalDoesNotClearReplacementSinkbinSource)
+{
+	GstElement appsrc{}, subtitlebin{}, replacementSource{}, replacementBin{};
+	GCallback callback = ConnectCCSourceNotification(&appsrc, &subtitlebin);
+	ASSERT_NE(callback, nullptr);
+	const GstMediaType mediaType = eGST_MEDIATYPE_SUBTITLE;
+	GParamSpec property{};
+	property.name = const_cast<gchar*>("source");
+	auto notify = reinterpret_cast<void (*)(GObject*, GObject*, GParamSpec*, void*)>(callback);
+	EXPECT_CALL(*g_mockGLib, g_object_get(&subtitlebin, StrEq("source"), ::testing::A<gpointer*>()))
+		.WillOnce([&](gpointer, const gchar*, gpointer* source) {
+			*source = nullptr;
+			mInterfaceGstPlayer->TearDownStream(mediaType);
+			EXPECT_NE(ConnectCCSourceNotification(&replacementSource, &replacementBin), nullptr);
+		});
+
+	notify(G_OBJECT(&subtitlebin), G_OBJECT(&subtitlebin), &property, mInterfaceGstPlayer);
+	EXPECT_EQ(mPlayerContext->stream[mediaType].sinkbin, &replacementBin);
+	EXPECT_EQ(mPlayerContext->stream[mediaType].source, &replacementSource);
+	EXPECT_TRUE(mInterfaceGstPlayer->IsSourceConfigured(mediaType));
+
+	EXPECT_CALL(*g_mockGLib, g_object_get(&subtitlebin, StrEq("source"), ::testing::A<gpointer*>()))
+		.Times(0);
+	notify(G_OBJECT(&subtitlebin), G_OBJECT(&subtitlebin), &property, mInterfaceGstPlayer);
+	EXPECT_EQ(mPlayerContext->stream[mediaType].source, &replacementSource);
+	EXPECT_TRUE(mInterfaceGstPlayer->IsSourceConfigured(mediaType));
+}
+
 TEST_F(InterfacePlayerTests, SourceNotification_PublishesReadinessAfterInitialization)
 {
 	GstElement appsrc{}, subtitlebin{};
@@ -2504,6 +2682,71 @@ TEST_F(InterfacePlayerTests, SendHelper_RetainsSourceDuringRemovalInEventDeliver
 		discontinuity, notifyFirstBufferProcessed, sendNewSegmentEvent, resetTrickUTC, firstBufferPushed));
 	EXPECT_FALSE(stream->resetPosition);
 	EXPECT_FALSE(stream->pendingSeek);
+}
+
+TEST_F(InterfacePlayerTests, SendHelper_PreservesSeekRequestedDuringEventDelivery)
+{
+	GstElement appsrc{};
+	GstPad pad{};
+	const GstMediaType mediaType = eGST_MEDIATYPE_VIDEO;
+	auto* stream = &mPlayerContext->stream[mediaType];
+	stream->source = &appsrc;
+	stream->format = GST_FORMAT_ISO_BMFF;
+	mPlayerContext->isMp4DemuxPlayback = true;
+	mInterfaceGstPlayer->SetSourceConfigured(mediaType, true);
+
+	for (bool initialPendingSeek : {false, true})
+	{
+		for (bool updateSeekPosition : {false, true})
+		{
+			SCOPED_TRACE(::testing::Message() << "initialPendingSeek=" << initialPendingSeek
+				<< " updateSeekPosition=" << updateSeekPosition);
+			mInterfaceGstPlayer->SetSeekPosition(10.0);
+			mInterfaceGstPlayer->SetPendingSeek(initialPendingSeek);
+			stream->resetPosition = true;
+			EXPECT_CALL(*g_mockGStreamer, gst_element_get_static_pad(&appsrc, StrEq("src")))
+				.WillOnce([&](GstElement*, const gchar*) {
+					if (updateSeekPosition)
+					{
+						mInterfaceGstPlayer->SetSeekPosition(20.0);
+					}
+					else
+					{
+						mInterfaceGstPlayer->SetPendingSeek(true);
+					}
+					return &pad;
+				});
+			EXPECT_CALL(*g_mockGStreamer, gst_element_seek_simple(&appsrc, GST_FORMAT_TIME,
+				GST_SEEK_FLAG_FLUSH, 10 * GST_SECOND))
+				.Times(initialPendingSeek ? 1 : 0).WillRepeatedly(Return(TRUE));
+			EXPECT_CALL(*g_mockGStreamer, gst_app_src_push_buffer(_, _)).Times(0);
+			MediaSample sample;
+			bool discontinuity = false;
+			bool notifyFirstBufferProcessed = false;
+			bool sendNewSegmentEvent = false;
+			bool resetTrickUTC = false;
+			bool firstBufferPushed = false;
+
+			EXPECT_FALSE(mInterfaceGstPlayer->SendHelper(mediaType, std::move(sample), false,
+				discontinuity, notifyFirstBufferProcessed, sendNewSegmentEvent, resetTrickUTC, firstBufferPushed));
+			EXPECT_TRUE(stream->pendingSeek);
+			EXPECT_TRUE(stream->resetPosition);
+			::testing::Mock::VerifyAndClearExpectations(g_mockGStreamer);
+
+			EXPECT_CALL(*g_mockGStreamer, gst_element_get_static_pad(&appsrc, StrEq("src")))
+				.WillOnce(Return(&pad));
+			EXPECT_CALL(*g_mockGStreamer, gst_element_seek_simple(&appsrc, GST_FORMAT_TIME,
+				GST_SEEK_FLAG_FLUSH, (updateSeekPosition ? 20 : 10) * GST_SECOND))
+				.WillOnce(Return(TRUE));
+			EXPECT_CALL(*g_mockGStreamer, gst_app_src_push_buffer(_, _)).Times(0);
+			MediaSample retry;
+			EXPECT_FALSE(mInterfaceGstPlayer->SendHelper(mediaType, std::move(retry), false,
+				discontinuity, notifyFirstBufferProcessed, sendNewSegmentEvent, resetTrickUTC, firstBufferPushed));
+			EXPECT_FALSE(stream->pendingSeek);
+			EXPECT_FALSE(stream->resetPosition);
+			::testing::Mock::VerifyAndClearExpectations(g_mockGStreamer);
+		}
+	}
 }
 
 TEST_F(InterfacePlayerTests, HandleVideoBufferSent_SubsequentBuffer)
@@ -2736,6 +2979,36 @@ TEST_F(InterfacePlayerTests, IsCacheEmpty_SourceNull)
 	EXPECT_TRUE(result);
 }
 
+TEST_F(InterfacePlayerTests, IsCacheEmpty_RetainsSourceDuringRemoval)
+{
+	GstElement appsrc{}, subtitlebin{};
+	GCallback callback = ConnectCCSourceNotification(&appsrc, &subtitlebin);
+	ASSERT_NE(callback, nullptr);
+	GParamSpec property{};
+	property.name = const_cast<gchar*>("source");
+	auto notify = reinterpret_cast<void (*)(GObject*, GObject*, GParamSpec*, void*)>(callback);
+	int references = 1;
+	EXPECT_CALL(*g_mockGStreamer, gst_object_ref(&appsrc))
+		.WillOnce([&](gpointer source) {
+			++references;
+			return source;
+		});
+	EXPECT_CALL(*g_mockGStreamer, gst_object_unref(&appsrc))
+		.Times(2).WillRepeatedly([&](gpointer) { --references; });
+	EXPECT_CALL(*g_mockGLib, g_object_get(&subtitlebin, StrEq("source"), ::testing::A<gpointer*>()))
+		.WillOnce(SetArgPointee<2>(static_cast<gpointer>(nullptr)));
+	EXPECT_CALL(*g_mockGStreamer, gst_app_src_get_current_level_bytes(GST_APP_SRC(&appsrc)))
+		.WillOnce([&](GstAppSrc*) {
+			notify(G_OBJECT(&subtitlebin), G_OBJECT(&subtitlebin), &property, mInterfaceGstPlayer);
+			EXPECT_EQ(references, 1);
+			return 1000;
+		});
+
+	EXPECT_FALSE(mInterfaceGstPlayer->IsCacheEmpty(eGST_MEDIATYPE_SUBTITLE));
+	EXPECT_EQ(references, 0);
+	EXPECT_EQ(mPlayerContext->stream[eGST_MEDIATYPE_SUBTITLE].source, nullptr);
+}
+
 TEST_F(InterfacePlayerTests, IsCacheEmpty_CacheLevelNotEmpty)
 {
 	int mediaType = eGST_MEDIATYPE_VIDEO;
@@ -2877,6 +3150,7 @@ TEST_F(InterfacePlayerTests, SignalTrickModeDiscontinuity_TrickmodeSuccess)
 		.WillOnce(Return(TRUE)); // Success case
 	EXPECT_CALL(*g_mockGStreamer, gst_object_unref(&gst_pad))
 		.Times(1);
+	EXPECT_CALL(*g_mockGStreamer, gst_object_unref(stream->source)).Times(1);
 
 	mInterfaceGstPlayer->SignalTrickModeDiscontinuity();
 }
@@ -2900,6 +3174,7 @@ TEST_F(InterfacePlayerTests, SignalTrickModeDiscontinuity_TrickmodeFail)
 		.WillOnce(Return(false)); // Failure case
 	EXPECT_CALL(*g_mockGStreamer, gst_object_unref(&gst_pad))
 		.Times(1);
+	EXPECT_CALL(*g_mockGStreamer, gst_object_unref(stream->source)).Times(1);
 
 	mInterfaceGstPlayer->SignalTrickModeDiscontinuity();
 }
@@ -3949,6 +4224,7 @@ TEST_F(InterfacePlayerTests, SignalSubtitleClock_PadPushFail)
 	EXPECT_CALL(*g_mockGStreamer, gst_pad_push_event(&gst_pad_src, reinterpret_cast<GstEvent*>(0x5678)))
 		.WillOnce(Return(FALSE));
 	EXPECT_CALL(*g_mockGStreamer, gst_object_unref(&gst_pad_src));
+	EXPECT_CALL(*g_mockGStreamer, gst_object_unref(&gst_element_source));
 
 	bool result = mInterfaceGstPlayer->SignalSubtitleClock(vPTS, state);
 	EXPECT_FALSE(result);
@@ -4070,6 +4346,43 @@ TEST_F(InterfacePlayerTests, SetStreamCaps_NullCaps)
 	mInterfaceGstPlayer->SetStreamCaps(eGST_MEDIATYPE_VIDEO, std::move(codecInfo));
 
 	delete g_mockGstUtils;
+	g_mockGstUtils = nullptr;
+}
+
+TEST_F(InterfacePlayerTests, SetStreamCaps_RetainsSourceDuringRemoval)
+{
+	GstElement appsrc{}, subtitlebin{};
+	GCallback callback = ConnectCCSourceNotification(&appsrc, &subtitlebin);
+	ASSERT_NE(callback, nullptr);
+	GParamSpec property{};
+	property.name = const_cast<gchar*>("source");
+	auto notify = reinterpret_cast<void (*)(GObject*, GObject*, GParamSpec*, void*)>(callback);
+	int references = 1;
+	EXPECT_CALL(*g_mockGStreamer, gst_object_ref(&appsrc))
+		.WillOnce([&](gpointer source) {
+			++references;
+			return source;
+		});
+	EXPECT_CALL(*g_mockGStreamer, gst_object_unref(&appsrc))
+		.Times(2).WillRepeatedly([&](gpointer) { --references; });
+	EXPECT_CALL(*g_mockGLib, g_object_get(&subtitlebin, StrEq("source"), ::testing::A<gpointer*>()))
+		.WillOnce(SetArgPointee<2>(static_cast<gpointer>(nullptr)));
+	g_mockGstUtils = new StrictMock<MockGstUtils>();
+	MediaCodecInfo codecInfo;
+	codecInfo.mCodecFormat = GST_FORMAT_SUBTITLE_WEBVTT;
+	GstCaps caps{};
+	EXPECT_CALL(*g_mockGstUtils, GetCaps(GST_FORMAT_SUBTITLE_WEBVTT)).WillOnce(Return(&caps));
+	EXPECT_CALL(*g_mockGStreamer, gst_app_src_set_caps(GST_APP_SRC(&appsrc), &caps))
+		.WillOnce([&](GstAppSrc*, const GstCaps*) {
+			notify(G_OBJECT(&subtitlebin), G_OBJECT(&subtitlebin), &property, mInterfaceGstPlayer);
+			EXPECT_EQ(references, 1);
+		});
+
+	mInterfaceGstPlayer->SetStreamCaps(eGST_MEDIATYPE_SUBTITLE, std::move(codecInfo));
+	EXPECT_EQ(references, 0);
+	EXPECT_EQ(mPlayerContext->stream[eGST_MEDIATYPE_SUBTITLE].source, nullptr);
+	delete g_mockGstUtils;
+	g_mockGstUtils = nullptr;
 }
 
 /**
@@ -4078,6 +4391,7 @@ TEST_F(InterfacePlayerTests, SetStreamCaps_NullCaps)
 TEST_F(InterfacePlayerTests, SetStreamCaps_ValidVideoCodecFormat)
 {
 	g_mockGstUtils = new StrictMock<MockGstUtils>();
+	mPlayerContext->stream[eGST_MEDIATYPE_VIDEO].source = &gst_element_pipeline;
 	MediaCodecInfo codecInfo;
 	codecInfo.mCodecFormat = GST_FORMAT_VIDEO_ES_H264;
 	codecInfo.mCodecData = std::vector<uint8_t>{0x00, 0x00, 0x00, 0x01};
@@ -4095,11 +4409,13 @@ TEST_F(InterfacePlayerTests, SetStreamCaps_ValidVideoCodecFormat)
 	mInterfaceGstPlayer->SetStreamCaps(eGST_MEDIATYPE_VIDEO, std::move(codecInfo));
 
 	delete g_mockGstUtils;
+	g_mockGstUtils = nullptr;
 }
 
 TEST_F(InterfacePlayerTests, SetStreamCaps_EncryptedContainerCapsRemainUnchanged)
 {
 	g_mockGstUtils = new StrictMock<MockGstUtils>();
+	mPlayerContext->stream[eGST_MEDIATYPE_VIDEO].source = &gst_element_pipeline;
 	MediaCodecInfo codecInfo;
 	codecInfo.mCodecFormat = GST_FORMAT_ISO_BMFF;
 	codecInfo.mIsEncrypted = true;
@@ -4111,6 +4427,7 @@ TEST_F(InterfacePlayerTests, SetStreamCaps_EncryptedContainerCapsRemainUnchanged
 	mInterfaceGstPlayer->SetStreamCaps(eGST_MEDIATYPE_VIDEO, std::move(codecInfo));
 
 	delete g_mockGstUtils;
+	g_mockGstUtils = nullptr;
 }
 
 /**
@@ -4119,6 +4436,7 @@ TEST_F(InterfacePlayerTests, SetStreamCaps_EncryptedContainerCapsRemainUnchanged
 TEST_F(InterfacePlayerTests, SetStreamCaps_EncryptedAudioCodecFormat)
 {
 	g_mockGstUtils = new StrictMock<MockGstUtils>();
+	mPlayerContext->stream[eGST_MEDIATYPE_AUDIO].source = &gst_element_pipeline;
 	mInterfaceGstPlayer->SetPreferredDRM("urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed");
 	MediaCodecInfo codecInfo;
 	codecInfo.mCodecFormat = GST_FORMAT_AUDIO_ES_AAC_RAW;
@@ -4140,6 +4458,7 @@ TEST_F(InterfacePlayerTests, SetStreamCaps_EncryptedAudioCodecFormat)
 	mInterfaceGstPlayer->SetStreamCaps(eGST_MEDIATYPE_AUDIO, std::move(codecInfo));
 
 	delete g_mockGstUtils;
+	g_mockGstUtils = nullptr;
 }
 
 /*

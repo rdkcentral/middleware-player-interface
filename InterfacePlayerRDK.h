@@ -332,7 +332,7 @@ class InterfacePlayerRDK
         	bool mPauseInjector;
         	bool mResumeInjector;
         	bool PipelineSetToReady;				/**< To indicate the pipeline is set to ready forcefully */
-        	std::mutex mSourceSetupMutex;			/**< Protects the source setup state>*/
+		std::mutex mSourceSetupMutex;			/**< Protects source lifetime, setup and startup event state>*/
         	std::condition_variable mSourceSetupCV; /**< Conditional Variable to notify changes in the source setup status>*/
         	/**
         	 * @brief Creates a GStreamer pipeline.
