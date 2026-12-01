@@ -129,9 +129,12 @@ struct gst_media_stream
 	MediaCodecInfo codecInfo; /**< Codec and encryption information for this stream */
 	bool pendingSeek;                         /**< Flag denotes if a seek event has to be sent to the source */
 	bool resetPosition;                       /**< To indicate that the position of the stream is reset */
+	uint64_t startupStateGeneration; /**< Incremented under mSourceSetupMutex when startup state is requested or reset */
 	bool bufferUnderrun;
 	bool eosReached;           /**< To indicate the status of End of Stream reached */
 	bool sourceConfigured; /**< To indicate that the current source is initialized and configured */
+	uint64_t sourceLifecycleGeneration; /**< Invalidates stale setup callbacks under mSourceSetupMutex */
+	bool sourceSetupBlocked; /**< Blocks callbacks from teardown until a new sinkbin is published */
 	pthread_mutex_t sourceLock;
 	uint32_t timeScale;
 	int32_t trackId;                   /**< Current Audio Track Id,so far it is implemented for AC4 track selection only */
@@ -140,8 +143,8 @@ struct gst_media_stream
 	gulong demuxProbeId;       /**< Demux pad probe ID >*/
 
 	gst_media_stream() : sinkbin(NULL), source(NULL), format(GST_FORMAT_INVALID), codecInfo(),
-	pendingSeek(false), resetPosition(false),
-	bufferUnderrun(false), eosReached(false), sourceConfigured(false), sourceLock(PTHREAD_MUTEX_INITIALIZER), timeScale(1), trackId(-1), firstBufferProcessed(false), demuxPad(NULL), demuxProbeId(0)
+	pendingSeek(false), resetPosition(false), startupStateGeneration(0),
+	bufferUnderrun(false), eosReached(false), sourceConfigured(false), sourceLifecycleGeneration(0), sourceSetupBlocked(false), sourceLock(PTHREAD_MUTEX_INITIALIZER), timeScale(1), trackId(-1), firstBufferProcessed(false), demuxPad(NULL), demuxProbeId(0)
 	{
 	}
 

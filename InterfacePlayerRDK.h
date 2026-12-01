@@ -332,7 +332,7 @@ class InterfacePlayerRDK
         	bool mPauseInjector;
         	bool mResumeInjector;
         	bool PipelineSetToReady;				/**< To indicate the pipeline is set to ready forcefully */
-        	std::mutex mSourceSetupMutex;			/**< Protects the source setup state>*/
+		std::mutex mSourceSetupMutex;			/**< Protects source lifetime, setup and startup event state>*/
         	std::condition_variable mSourceSetupCV; /**< Conditional Variable to notify changes in the source setup status>*/
         	/**
         	 * @brief Creates a GStreamer pipeline.
@@ -482,6 +482,18 @@ class InterfacePlayerRDK
         	 * @return True if the source setup was successful, false otherwise.
         	 */
         	bool WaitForSourceSetup(int mediaType);
+        	/**
+        	 * @brief Updates the source-configured state under mSourceSetupMutex and wakes any waiters.
+        	 * @param[in] mediaType The type of media stream.
+        	 * @param[in] configured New configured state.
+        	 */
+        	void SetSourceConfigured(int mediaType, bool configured);
+        	/**
+        	 * @brief Reads the source-configured state under mSourceSetupMutex.
+        	 * @param[in] mediaType The type of media stream.
+        	 * @return True if the source is configured.
+        	 */
+        	bool IsSourceConfigured(int mediaType);
         	/**
         	 * @brief Send media sample to downstream elements.
         	 * @param[in] type The media type.
