@@ -747,7 +747,6 @@ void InterfacePlayerRDK::ConfigurePipeline(StreamCodecInfo&& codecInfo,
 	interfacePlayerPriv->gstPrivateContext->numberOfVideoBuffersSent = 0;
 	interfacePlayerPriv->gstPrivateContext->decodeErrorMsgTimeMS = 0;
 	interfacePlayerPriv->gstPrivateContext->decodeErrorCBCount = 0;
-	interfacePlayerPriv->gstPrivateContext->outputProtectionRestricted = false;
 }
 
 /**
@@ -1812,7 +1811,6 @@ void InterfacePlayerRDK::Stop(bool keepLastFrame)
 	}
 	interfacePlayerPriv->gstPrivateContext->syncControl.disable();
 	interfacePlayerPriv->gstPrivateContext->aSyncControl.disable();
-	interfacePlayerPriv->gstPrivateContext->outputProtectionRestricted = false;
 	{
 		std::unique_lock<std::mutex> sourceSetupLock(mSourceSetupMutex);
 		mSourceSetupCV.notify_all();
@@ -1869,6 +1867,7 @@ void InterfacePlayerRDK::Stop(bool keepLastFrame)
 	 * should not have a significant performance impact.*/
 	interfacePlayerPriv->gstPrivateContext->syncControl.waitForDone(50, "bus_sync_handler");
 	interfacePlayerPriv->gstPrivateContext->aSyncControl.waitForDone(50, "bus_message");
+	interfacePlayerPriv->gstPrivateContext->outputProtectionRestricted = false;
 	interfacePlayerPriv->gstPrivateContext->bufferingTimeoutControl.waitForDone(50, "buffering_timeout");
 	interfacePlayerPriv->gstPrivateContext->callbackControl.disable();
 	DisconnectSignals();
@@ -2969,6 +2968,7 @@ int InterfacePlayerRDK::SetupStream(int streamId,  void *playerInstance, std::st
 					g_object_set(vidsink, "has-drm", FALSE, NULL);
 				}
 				interfacePlayerPriv->gstPrivateContext->video_sink = GST_ELEMENT(gst_object_ref(vidsink));
+				interfacePlayerPriv->gstPrivateContext->outputProtectionRestricted = false;
 				ConfigureRialtoOutputProtection(vidsink);
 
                                 // RDKEMW-18286: Set show-video-window=FALSE at sink creation time.

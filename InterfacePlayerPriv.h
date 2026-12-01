@@ -295,7 +295,7 @@ public:
 	std::atomic<bool> firstFrameCallbackIdleTaskPending; /**< Set if any first frame callback is pending. */
 	bool using_westerossink;                                                         /**< true if westeros sink is used as video sink */
 	bool usingRialtoSink;                                                            /**< true if rialto sink is used for video and audio sinks */
-	bool outputProtectionRestricted;                                                 /**< true while rialtomsevideosink reports HDCP output restricted */
+	std::atomic<bool> outputProtectionRestricted;                                           /**< true while rialtomsevideosink reports HDCP output restricted */
 	bool usingClosedCaptionsControl;                                                 /**< true if subtitle sink being used for CC control */
 	char videoRectangle[VIDEO_COORDINATES_SIZE];
 	int videoRectangleWidth;                                                             /**< Cached width parsed from videoRectangle; 0 when unset/invalid */
