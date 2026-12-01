@@ -67,6 +67,9 @@ struct PlayerAsyncTaskObj
 		mTaskName = other.mTaskName;
 		return *this;
 	}
+
+	PlayerAsyncTaskObj(PlayerAsyncTaskObj &&other) = default;
+	PlayerAsyncTaskObj& operator=(PlayerAsyncTaskObj&& other) = default;
 };
 
 /**
