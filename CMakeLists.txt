@@ -95,6 +95,15 @@ endif()
 
 # Option for building pi-cli
 option(BUILD_PICLI "Build the pi-cli test project" OFF)
+option(ENABLE_RDKPERF "Enable RDKPerf API timing" OFF)
+if(ENABLE_RDKPERF)
+	find_path(RDKPERF_INCLUDE_DIR rdk_perf.h PATH_SUFFIXES rdkperf)
+	find_library(RDKPERF_LIBRARY rdkperf)
+	if(NOT RDKPERF_INCLUDE_DIR OR NOT RDKPERF_LIBRARY)
+		message(FATAL_ERROR "ENABLE_RDKPERF=ON but rdkperf was not found (rdk_perf.h: ${RDKPERF_INCLUDE_DIR}, librdkperf: ${RDKPERF_LIBRARY}). Install rdkperf or configure with -DENABLE_RDKPERF=OFF.")
+	endif()
+	message(STATUS "RDKPerf enabled: ${RDKPERF_LIBRARY}")
+endif()
 
 if(COVERAGE_ENABLED)
     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fprofile-arcs -ftest-coverage -O0")
@@ -206,7 +215,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
 else()
 	set(LIBPLAYERGSTINTERFACE_DEPENDS ${OS_LD_FLAGS} ${UUID_LINK_LIBRARIES} ${LIBCJSON_LINK_LIBRARIES} ${GSTREAMERBASE_LINK_LIBRARIES} ${GSTREAMER_LINK_LIBRARIES} ${CURL_LINK_LIBRARIES} ${LIBDASH_LINK_LIBRARIES} ${LibXml2_LIBRARIES} ${CMAKE_THREAD_LIBS_INIT} ${OPENSSL_LIBRARIES} ${OPENGL_LIBRARIES} ${GLEW_LIBRARIES} -ldl)
 endif()
-
 set(LIBPLAYERGSTINTERFACE_HEADERS
 	closedcaptions/CCTrackInfo.h
 	GstUtils.h
@@ -511,6 +519,12 @@ target_link_libraries(playergstinterface ${LIBPLAYERGSTINTERFACE_DEPENDS})
 target_link_libraries(playergstinterface ${GST_LINK_LIBRARIES} ${GSTREAMER_LINK_LIBRARIES} ${GSTREAMERBASE_LINK_LIBRARIES})
 
 target_link_libraries(playergstinterface ${GSTREAMERVIDEO_LINK_LIBRARIES})
+
+if(ENABLE_RDKPERF)
+	target_compile_definitions(playergstinterface PRIVATE ENABLE_RDKPERF)
+	target_include_directories(playergstinterface PRIVATE ${RDKPERF_INCLUDE_DIR})
+	target_link_libraries(playergstinterface ${RDKPERF_LIBRARY})
+endif()
 
 set_target_properties(playergstinterface PROPERTIES COMPILE_FLAGS "${LIBPLAYERGSTINTERFACE_DEFINES} ${OS_CXX_FLAGS}")
 
