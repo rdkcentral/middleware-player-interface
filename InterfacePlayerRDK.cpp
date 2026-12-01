@@ -20,6 +20,7 @@
 #include <iostream>
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <fstream>
 #include "InterfacePlayerRDK.h"
@@ -481,10 +482,15 @@ void InterfacePlayerRDK::ConfigurePipeline(StreamCodecInfo&& codecInfo,
 	{
 	
 		std::unique_lock<std::mutex> teardownLock(interfacePlayerPriv->gstPrivateContext->mTeardownMutex);
-		if (!interfacePlayerPriv->gstPrivateContext->mTeardownCV.wait_for(teardownLock, std::chrono::milliseconds(3000),
-			[this]{ return !interfacePlayerPriv->gstPrivateContext->mTeardownInProgress; }))
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(3000);
+		while (interfacePlayerPriv->gstPrivateContext->mTeardownInProgress)
 		{
-			MW_LOG_ERR("InterfacePlayerRDK::ConfigurePipeline: timed out waiting for prior TearDownStream to complete");
+			if (interfacePlayerPriv->gstPrivateContext->mTeardownCV.wait_until(teardownLock, deadline) == std::cv_status::timeout &&
+				interfacePlayerPriv->gstPrivateContext->mTeardownInProgress)
+			{
+				MW_LOG_ERR("InterfacePlayerRDK::ConfigurePipeline: timed out waiting for prior TearDownStream to complete");
+				break;
+			}
 		}
 	}
 #ifdef ENABLE_RDKPERF
@@ -1591,7 +1597,12 @@ void InterfacePlayerRDK::TearDownStream(int type)
 {
 	PI_PLAYER_PROFILE_SCOPE("stream_teardown");
 	{
-		std::lock_guard<std::mutex> teardownLock(interfacePlayerPriv->gstPrivateContext->mTeardownMutex);
+		// Serialize complete teardowns without holding sourceLock across GStreamer calls.
+		std::unique_lock<std::mutex> teardownLock(interfacePlayerPriv->gstPrivateContext->mTeardownMutex);
+		while (interfacePlayerPriv->gstPrivateContext->mTeardownInProgress)
+		{
+			interfacePlayerPriv->gstPrivateContext->mTeardownCV.wait(teardownLock);
+		}
 		interfacePlayerPriv->gstPrivateContext->mTeardownInProgress = true;
 	}
 	tearDownCb(true, type);
@@ -1620,11 +1631,6 @@ void InterfacePlayerRDK::TearDownStream(int type)
 		stream->format = GST_FORMAT_INVALID;
 		stream->codecInfo = MediaCodecInfo{};
 		stream->sourceConfigured = false;
-		if (((mediaType == eGST_MEDIATYPE_VIDEO) && !usingClosedCaptionsControl) ||
-			((mediaType == eGST_MEDIATYPE_SUBTITLE) && usingClosedCaptionsControl))
-		{
-			interfacePlayerPriv->gstPrivateContext->decoderHandleNotified = false;
-		}
 		if (mediaType == eGST_MEDIATYPE_SUBTITLE)
 		{
 			interfacePlayerPriv->gstPrivateContext->usingClosedCaptionsControl = false;
@@ -1721,6 +1727,15 @@ void InterfacePlayerRDK::TearDownStream(int type)
 	g_clear_object(&sink);
 	g_clear_object(&muxedAudioDecoder);
 	g_clear_object(&muxedAudioSink);
+	if (tearDownStream &&
+		((mediaType == eGST_MEDIATYPE_VIDEO && !usingClosedCaptionsControl) ||
+		 (mediaType == eGST_MEDIATYPE_SUBTITLE && usingClosedCaptionsControl)))
+	{
+		// Old decoder callbacks can run during the NULL state transition.
+		pthread_mutex_lock(&stream->sourceLock);
+		interfacePlayerPriv->gstPrivateContext->decoderHandleNotified = false;
+		pthread_mutex_unlock(&stream->sourceLock);
+	}
 	tearDownCb(false, mediaType);
 	{
 		std::lock_guard<std::mutex> teardownLock(interfacePlayerPriv->gstPrivateContext->mTeardownMutex);
@@ -2250,12 +2265,25 @@ void InterfacePlayerRDK::InitializeSourceForPlayer(void *PlayerInstance, void * 
 		int MaxGstVideoBufBytes = m_gstConfigParam->videoBufBytes;
 		MW_LOG_INFO("Setting gst Video buffer max bytes to %d", MaxGstVideoBufBytes);
 		g_object_set(source, "max-bytes", (guint64)MaxGstVideoBufBytes, NULL);			/* Sets the maximum video buffer bytes as per configuration*/
-		if( privatePlayer->gstPrivateContext->usingRialtoSink &&
-		   !privatePlayer->socInterface->IsVideoMaster(privatePlayer->gstPrivateContext->video_sink) )
+		if (privatePlayer->gstPrivateContext->usingRialtoSink)
 		{
-			// This property is required so that the segment event sent via gst_app_src_push_sample
-			MW_LOG_INFO("Setting handle-segment-change to 1");
-			g_object_set(source, "handle-segment-change", TRUE, NULL);
+			GstElementRef videoSinkRef(nullptr, gst_object_unref);
+			pthread_mutex_lock(&stream->sourceLock);
+			if (privatePlayer->gstPrivateContext->video_sink)
+			{
+				videoSinkRef.reset(static_cast<GstElement*>(gst_object_ref(privatePlayer->gstPrivateContext->video_sink)));
+			}
+			pthread_mutex_unlock(&stream->sourceLock);
+			if (!videoSinkRef)
+			{
+				MW_LOG_WARN("Skipping video master query for detached video sink");
+			}
+			else if (!privatePlayer->socInterface->IsVideoMaster(videoSinkRef.get()))
+			{
+				// This property is required so that the segment event sent via gst_app_src_push_sample
+				MW_LOG_INFO("Setting handle-segment-change to 1");
+				g_object_set(source, "handle-segment-change", TRUE, NULL);
+			}
 		}
 	}
 	else if (eGST_MEDIATYPE_AUDIO == mediaType)
@@ -3615,35 +3643,31 @@ bool InterfacePlayerRDK::WaitForSourceSetup(int mediaType)
 	MW_LOG_WARN("Source element[%p] for track[%d] not configured, waiting for setup!", stream->source, type);
 	pthread_mutex_unlock(&stream->sourceLock);
 
-	while (std::chrono::steady_clock::now() < deadline)
 	{
-		// Only pause state uses the setup mutex; poll readiness separately to avoid lock inversion.
+		std::unique_lock<std::mutex> lock(mSourceSetupMutex);
+		while (!mPauseInjector && !ret && std::chrono::steady_clock::now() < deadline)
 		{
-			std::unique_lock<std::mutex> lock(mSourceSetupMutex);
-			const auto pollDeadline = std::min(deadline, std::chrono::steady_clock::now() + waitInterval);
-			while (!mPauseInjector)
+			// Never block on sourceLock while holding the setup mutex.
+			const int lockResult = pthread_mutex_trylock(&stream->sourceLock);
+			if (lockResult == 0)
 			{
-				if (mSourceSetupCV.wait_until(lock, pollDeadline) == std::cv_status::timeout)
+				ret = stream->sourceConfigured;
+				if (ret)
 				{
-					break;
+					MW_LOG_MIL("Source element[%p] for track[%d] setup completed!", stream->source, type);
 				}
+				pthread_mutex_unlock(&stream->sourceLock);
 			}
-			if (mPauseInjector)
+			else if (lockResult != EBUSY)
+			{
+				MW_LOG_ERR("Failed to check source readiness for track[%d], mutex error %d", type, lockResult);
+			}
+			if (ret)
 			{
 				break;
 			}
-		}
-		pthread_mutex_lock(&stream->sourceLock);
-		const bool configured = stream->sourceConfigured;
-		if (configured)
-		{
-			MW_LOG_MIL("Source element[%p] for track[%d] setup completed!", stream->source, type);
-			ret = true;
-		}
-		pthread_mutex_unlock(&stream->sourceLock);
-		if (configured)
-		{
-			break;
+			const auto pollDeadline = std::min(deadline, std::chrono::steady_clock::now() + waitInterval);
+			mSourceSetupCV.wait_until(lock, pollDeadline);
 		}
 	}
 
