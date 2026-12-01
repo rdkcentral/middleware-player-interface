@@ -6194,6 +6194,7 @@ void InterfacePlayerRDK::SetStreamCaps(GstMediaType type, MediaCodecInfo&& codec
 									"width", G_TYPE_INT, codecInfo.mInfo.video.mWidth,
 									"height", G_TYPE_INT, codecInfo.mInfo.video.mHeight,
 									"pixel-aspect-ratio", GST_TYPE_FRACTION, 1, 1,
+									"framerate", GST_TYPE_FRACTION, 50, 1,
 									NULL);
 			}
 		}
