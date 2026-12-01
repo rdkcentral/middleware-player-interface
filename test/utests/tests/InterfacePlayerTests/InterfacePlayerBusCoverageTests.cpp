@@ -753,13 +753,50 @@ protected:
 			.WillByDefault(Invoke([this](const GstStructure *, const gchar *) { return mState.c_str(); }));
 	}
 
-	void SendOutputProtection(const char *state)
+	GstElement mSink = {.object = {.name = (gchar *)"rialtomsevideosink0"}};
+	GstElement mOldSink = {.object = {.name = (gchar *)"rialtomsevideosink1"}};
+
+	void SendOutputProtection(const char *state, GstElement *activeSink = nullptr, GstElement *source = nullptr)
 	{
 		mState = state;
-		GstElement sink = {.object = {.name = (gchar *)"rialtomsevideosink0"}};
-		SendBusMessage(GST_MESSAGE_ELEMENT, GST_OBJECT(&sink));
+		mPlayerContext->video_sink = activeSink ? activeSink : &mSink;
+		SendBusMessage(GST_MESSAGE_ELEMENT, GST_OBJECT(source ? source : &mSink));
+		mPlayerContext->video_sink = nullptr;
 	}
 };
+
+TEST_F(InterfacePlayerOutputProtectionTests, MessageFromReplacedSink_IsIgnored)
+{
+	CreatePipelineForBus();
+	ExpectOutputProtectionStructure();
+	mBusEventCount = 0;
+
+	SendOutputProtection("restricted", &mSink, &mOldSink);
+	EXPECT_EQ(mBusEventCount, 0);
+	EXPECT_FALSE(mPlayerContext->outputProtectionRestricted);
+
+	SendOutputProtection("restricted");
+	EXPECT_EQ(mBusEventCount, 1);
+	EXPECT_TRUE(mPlayerContext->outputProtectionRestricted);
+}
+
+TEST_F(InterfacePlayerOutputProtectionTests, InvalidState_DoesNotChangeCachedState)
+{
+	CreatePipelineForBus();
+	ExpectOutputProtectionStructure();
+	mBusEventCount = 0;
+
+	SendOutputProtection("restricted");
+	EXPECT_EQ(mBusEventCount, 1);
+
+	SendOutputProtection("bogus");
+	EXPECT_EQ(mBusEventCount, 1);
+	EXPECT_TRUE(mPlayerContext->outputProtectionRestricted);
+
+	SendOutputProtection("restored");
+	EXPECT_EQ(mBusEventCount, 2);
+	EXPECT_FALSE(mPlayerContext->outputProtectionRestricted);
+}
 
 TEST_F(InterfacePlayerOutputProtectionTests, RestrictedThenRestored_ReportsEachTransitionOnce)
 {

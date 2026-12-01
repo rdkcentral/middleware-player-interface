@@ -1133,9 +1133,20 @@ static bool HandleOutputProtectionMessage(GstMessage *msg, InterfacePlayerRDK *p
 	{
 		return false;
 	}
+	GstElement *videoSink = privatePlayer->gstPrivateContext->video_sink;
+	if (!videoSink || GST_MESSAGE_SRC(msg) != GST_OBJECT(videoSink))
+	{
+		MW_LOG_INFO("Ignoring output protection message from inactive sink %s", GST_OBJECT_NAME(GST_MESSAGE_SRC(msg)));
+		return true;
+	}
 	const gchar *state = gst_structure_get_string(msgS, "state");
 	const gchar *mediaType = gst_structure_get_string(msgS, "media-type");
-	bool restricted = (state && 0 == strcmp(state, "restricted"));
+	const bool restricted = (state && 0 == strcmp(state, "restricted"));
+	if (!restricted && !(state && 0 == strcmp(state, "restored")))
+	{
+		MW_LOG_WARN("Ignoring output protection message with invalid state %s", state ? state : "null");
+		return true;
+	}
 	if (restricted == privatePlayer->gstPrivateContext->outputProtectionRestricted)
 	{
 		MW_LOG_INFO("Ignoring duplicate output protection state %s", state ? state : "null");
