@@ -998,6 +998,7 @@ TEST_F(InterfacePlayerTests, InitializeSourceForPlayer_Video)
 	EXPECT_TRUE(stream->sourceConfigured);
 
 	delete g_mockGstUtils;
+	g_mockGstUtils = nullptr;
 }
 
 // Validate that encrypted elementary stream caps include the original media type and configured DRM system.
@@ -1125,6 +1126,7 @@ TEST_F(InterfacePlayerTests, InitializeSourceForPlayer_Audio_CapsNull)
 	EXPECT_TRUE(stream->sourceConfigured);
 
 	delete g_mockGstUtils;
+	g_mockGstUtils = nullptr;
 }
 
 TEST_F(InterfacePlayerTests, SendGstEvents_PendingSeek)
@@ -3714,6 +3716,7 @@ TEST_F(InterfacePlayerTests, SetStreamCaps_NullCaps)
 	mInterfaceGstPlayer->SetStreamCaps(eGST_MEDIATYPE_VIDEO, std::move(codecInfo));
 
 	delete g_mockGstUtils;
+	g_mockGstUtils = nullptr;
 }
 
 /**
@@ -3739,6 +3742,7 @@ TEST_F(InterfacePlayerTests, SetStreamCaps_ValidVideoCodecFormat)
 	mInterfaceGstPlayer->SetStreamCaps(eGST_MEDIATYPE_VIDEO, std::move(codecInfo));
 
 	delete g_mockGstUtils;
+	g_mockGstUtils = nullptr;
 }
 
 TEST_F(InterfacePlayerTests, SetStreamCaps_EncryptedContainerCapsRemainUnchanged)
@@ -3755,6 +3759,7 @@ TEST_F(InterfacePlayerTests, SetStreamCaps_EncryptedContainerCapsRemainUnchanged
 	mInterfaceGstPlayer->SetStreamCaps(eGST_MEDIATYPE_VIDEO, std::move(codecInfo));
 
 	delete g_mockGstUtils;
+	g_mockGstUtils = nullptr;
 }
 
 /**
@@ -3784,6 +3789,7 @@ TEST_F(InterfacePlayerTests, SetStreamCaps_EncryptedAudioCodecFormat)
 	mInterfaceGstPlayer->SetStreamCaps(eGST_MEDIATYPE_AUDIO, std::move(codecInfo));
 
 	delete g_mockGstUtils;
+	g_mockGstUtils = nullptr;
 }
 
 /*

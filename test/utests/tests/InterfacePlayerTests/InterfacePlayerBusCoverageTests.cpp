@@ -733,3 +733,96 @@ TEST_F(InterfacePlayerBusCoverageTests, SyncHandler_UnhandledMessageType_PassesM
 
 	EXPECT_EQ(SendSyncMessage(GST_MESSAGE_TAG, GST_OBJECT(&mPipeline)), GST_BUS_PASS);
 }
+
+// ---------------------------------------------------------------------------
+// RDKEMW-29488: rialto-output-protection element messages (notify mode)
+// ---------------------------------------------------------------------------
+
+class InterfacePlayerOutputProtectionTests : public InterfacePlayerBusCoverageTests
+{
+protected:
+	GstStructure *mStructure = reinterpret_cast<GstStructure *>(0x1234);
+	std::string mState;
+
+	void ExpectOutputProtectionStructure()
+	{
+		ON_CALL(*g_mockGStreamer, gst_message_get_structure(_)).WillByDefault(Return(mStructure));
+		ON_CALL(*g_mockGStreamer, gst_structure_has_name(mStructure, StrEq("rialto-output-protection"))).WillByDefault(Return(TRUE));
+		ON_CALL(*g_mockGStreamer, gst_structure_get_string(mStructure, StrEq("media-type"))).WillByDefault(Return("VIDEO"));
+		ON_CALL(*g_mockGStreamer, gst_structure_get_string(mStructure, StrEq("state")))
+			.WillByDefault(Invoke([this](const GstStructure *, const gchar *) { return mState.c_str(); }));
+	}
+
+	void SendOutputProtection(const char *state)
+	{
+		mState = state;
+		GstElement sink = {.object = {.name = (gchar *)"rialtomsevideosink0"}};
+		SendBusMessage(GST_MESSAGE_ELEMENT, GST_OBJECT(&sink));
+	}
+};
+
+TEST_F(InterfacePlayerOutputProtectionTests, RestrictedThenRestored_ReportsEachTransitionOnce)
+{
+	CreatePipelineForBus();
+	ExpectOutputProtectionStructure();
+	mBusEventCount = 0;
+
+	SendOutputProtection("restricted");
+	EXPECT_EQ(mBusEventCount, 1);
+	EXPECT_EQ(mLastMsgType, MESSAGE_APPLICATION);
+	EXPECT_EQ(mLastMsg, "rialto-output-protection, state=restricted");
+	EXPECT_TRUE(mPlayerContext->outputProtectionRestricted);
+
+	SendOutputProtection("restricted");
+	EXPECT_EQ(mBusEventCount, 1);
+
+	SendOutputProtection("restored");
+	EXPECT_EQ(mBusEventCount, 2);
+	EXPECT_EQ(mLastMsg, "rialto-output-protection, state=restored");
+	EXPECT_FALSE(mPlayerContext->outputProtectionRestricted);
+}
+
+TEST_F(InterfacePlayerOutputProtectionTests, ForwardedMessage_DoesNotContainHDCPProtectionFailure)
+{
+	// AAMP retunes on any application message containing "HDCPProtectionFailure"; restriction must not trigger it.
+	CreatePipelineForBus();
+	ExpectOutputProtectionStructure();
+
+	SendOutputProtection("restricted");
+	EXPECT_EQ(mLastMsg.find("HDCPProtectionFailure"), std::string::npos);
+}
+
+TEST_F(InterfacePlayerOutputProtectionTests, RestoredWithoutRestriction_IsIgnored)
+{
+	CreatePipelineForBus();
+	ExpectOutputProtectionStructure();
+	mBusEventCount = 0;
+
+	SendOutputProtection("restored");
+	EXPECT_EQ(mBusEventCount, 0);
+	EXPECT_FALSE(mPlayerContext->outputProtectionRestricted);
+}
+
+TEST_F(InterfacePlayerOutputProtectionTests, OtherElementMessages_AreIgnored)
+{
+	CreatePipelineForBus();
+	ON_CALL(*g_mockGStreamer, gst_message_get_structure(_)).WillByDefault(Return(mStructure));
+	ON_CALL(*g_mockGStreamer, gst_structure_has_name(_, _)).WillByDefault(Return(FALSE));
+	mBusEventCount = 0;
+
+	SendOutputProtection("restricted");
+	EXPECT_EQ(mBusEventCount, 0);
+	EXPECT_FALSE(mPlayerContext->outputProtectionRestricted);
+}
+
+TEST_F(InterfacePlayerOutputProtectionTests, LateMessageAfterHandlersDisabled_IsIgnored)
+{
+	CreatePipelineForBus();
+	ExpectOutputProtectionStructure();
+	ON_CALL(*g_mockGstHandlerControl, isEnabled()).WillByDefault(Return(false));
+	mBusEventCount = 0;
+
+	SendOutputProtection("restricted");
+	EXPECT_EQ(mBusEventCount, 0);
+	EXPECT_FALSE(mPlayerContext->outputProtectionRestricted);
+}
