@@ -1299,13 +1299,25 @@ void InterfacePlayerRDK::RemoveProbes()
 void InterfacePlayerRDK::RemoveProbe(int type)
 {
 	GstMediaType mediaType = static_cast<GstMediaType>(type);
-	gst_media_stream *stream = &interfacePlayerPriv->gstPrivateContext->stream[mediaType];
-	if (stream->demuxProbeId && stream->demuxPad)
+	GstPlayerPriv *context = interfacePlayerPriv->gstPrivateContext;
+	gst_media_stream *stream = &context->stream[mediaType];
+	GstPad *demuxPad = NULL;
+	gulong demuxProbeId = 0;
 	{
-		MW_LOG_WARN("InterfacePlayerRDK: Removing probe for media type %d, probe id %lu", mediaType, stream->demuxProbeId);
-		gst_pad_remove_probe(stream->demuxPad, stream->demuxProbeId);
-		stream->demuxProbeId = 0;
+		std::lock_guard<std::mutex> lock(context->elementMutex);
+		demuxPad = stream->demuxPad;
+		demuxProbeId = stream->demuxProbeId;
 		stream->demuxPad = NULL;
+		stream->demuxProbeId = 0;
+	}
+	if (demuxPad)
+	{
+		if (demuxProbeId)
+		{
+			MW_LOG_WARN("InterfacePlayerRDK: Removing probe for media type %d, probe id %lu", mediaType, demuxProbeId);
+			gst_pad_remove_probe(demuxPad, demuxProbeId);
+		}
+		gst_object_unref(demuxPad);
 	}
 }
 
@@ -2323,10 +2335,15 @@ static GstPadProbeReturn InterfacePlayerRDK_DemuxPadProbeCallback(GstPad * pad, 
 	if (_this)
 	{
 		auto* player = static_cast<InterfacePlayerRDK*>(_this);
-		 InterfacePlayerPriv* privatePlayer = player->GetPrivatePlayer();
+		InterfacePlayerPriv* privatePlayer = player->GetPrivatePlayer();
+		GstPlayerPriv* context = privatePlayer->gstPrivateContext;
+		bool isAudioDemuxPad = false;
+		{
+			std::lock_guard<std::mutex> lock(context->elementMutex);
+			isAudioDemuxPad = (pad == context->stream[eGST_MEDIATYPE_AUDIO].demuxPad);
+		}
 		// Filter audio buffers until video PTS is reached
-		if (privatePlayer->gstPrivateContext->filterAudioDemuxBuffers &&
-			pad == privatePlayer->gstPrivateContext->stream[eGST_MEDIATYPE_AUDIO].demuxPad)
+		if (context->filterAudioDemuxBuffers && isAudioDemuxPad)
 		{
 			// PTS in nanoseconds
 			gint64 currentPTS = (((double)((InterfacePlayerRDK*)_this)->GetVideoPTS() / (double)90000) * GST_SECOND);
@@ -2338,7 +2355,7 @@ static GstPadProbeReturn InterfacePlayerRDK_DemuxPadProbeCallback(GstPad * pad, 
 			else
 			{
 				MW_LOG_WARN("Resetting filterAudioDemuxBuffers buffer pts=%" G_GINT64_FORMAT, GST_BUFFER_PTS(buffer));
-				privatePlayer->gstPrivateContext->filterAudioDemuxBuffers = false;
+				context->filterAudioDemuxBuffers = false;
 			}
 		}
 	}
@@ -2385,9 +2402,10 @@ static void GstPlayer_OnDemuxPadAddedCb(GstElement* demux, GstPad* newPad, void*
 					gst_media_stream *stream = &privatePlayer->gstPrivateContext->stream[i];
 					if (parent == stream->sinkbin)
 					{
+						std::lock_guard<std::mutex> lock(privatePlayer->gstPrivateContext->elementMutex);
 						if (stream->demuxPad == NULL)
 						{
-							stream->demuxPad = newPad;
+							stream->demuxPad = GST_PAD(gst_object_ref(newPad));
 							stream->demuxProbeId = gst_pad_add_probe(newPad,
 																	 mask,
 																	 (GstPadProbeCallback)InterfacePlayerRDK_DemuxPadProbeCallbackAny,

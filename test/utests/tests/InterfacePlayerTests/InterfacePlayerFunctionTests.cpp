@@ -331,7 +331,13 @@ TEST_F(InterfacePlayerTests, GstRemoveProbes)
 
 	EXPECT_CALL(*g_mockGStreamer, gst_pad_remove_probe(&pad1, 1234));
 	EXPECT_CALL(*g_mockGStreamer, gst_pad_remove_probe(&pad2, 5678));
+	EXPECT_CALL(*g_mockGStreamer, gst_object_unref(&pad1));
+	EXPECT_CALL(*g_mockGStreamer, gst_object_unref(&pad2));
 	mInterfaceGstPlayer->RemoveProbes();
+	EXPECT_EQ(mPlayerContext->stream[eGST_MEDIATYPE_VIDEO].demuxPad, nullptr);
+	EXPECT_EQ(mPlayerContext->stream[eGST_MEDIATYPE_VIDEO].demuxProbeId, 0);
+	EXPECT_EQ(mPlayerContext->stream[eGST_MEDIATYPE_AUDIO].demuxPad, nullptr);
+	EXPECT_EQ(mPlayerContext->stream[eGST_MEDIATYPE_AUDIO].demuxProbeId, 0);
 }
 
 TEST_F(InterfacePlayerTests, GstDestroyPipeline)

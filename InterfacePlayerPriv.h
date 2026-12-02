@@ -270,6 +270,7 @@ private:
 public:
 #endif
 	guint bufferingTimeoutTimerId;                    /**< ID of timer handler created for buffering timeout. */
+	std::mutex elementMutex;                          /**< Guards shared GStreamer element and pad state. */
 	GstElement *video_dec;                                    /**< Video decoder used by pipeline. */
 	GstElement *audio_dec;                                    /**< Audio decoder used by pipeline. */
 	GstElement *video_sink;                                   /**< Video sink used by pipeline. */
