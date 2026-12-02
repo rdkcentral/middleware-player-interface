@@ -1055,7 +1055,8 @@ TEST_F(InterfacePlayerTests, InitializeSourceForPlayer_Video)
 
 	mInterfaceGstPlayer->InitializeSourceForPlayer(playerInstance, source, mediaType);
 
-	EXPECT_TRUE(stream->sourceConfigured);
+	// Readiness is published by the caller once the source is the stream's current source, not here.
+	EXPECT_FALSE(stream->sourceConfigured);
 
 	delete g_mockGstUtils;
 }
@@ -1182,7 +1183,8 @@ TEST_F(InterfacePlayerTests, InitializeSourceForPlayer_Audio_CapsNull)
 
 	mInterfaceGstPlayer->InitializeSourceForPlayer(playerInstance, source, mediaType);
 
-	EXPECT_TRUE(stream->sourceConfigured);
+	// Readiness is published by the caller once the source is the stream's current source, not here.
+	EXPECT_FALSE(stream->sourceConfigured);
 
 	delete g_mockGstUtils;
 }
@@ -2206,13 +2208,15 @@ TEST_F(InterfacePlayerTests, WaitForSourceSetup_Success)
 	GstMediaType mediaType = eGST_MEDIATYPE_VIDEO;
 	gst_media_stream* stream = &mPlayerContext->stream[mediaType];
 	stream->sourceConfigured = false;
+	stream->source = nullptr;
 
 	std::thread setupThread([&]() {
 		std::this_thread::sleep_for(std::chrono::milliseconds(200));
-		{
-			std::lock_guard<std::mutex> lock(mInterfaceGstPlayer->mSourceSetupMutex);
-			stream->sourceConfigured = true;
-		}
+		// Publication sets the source and its readiness together under sourceLock.
+		pthread_mutex_lock(&stream->sourceLock);
+		stream->source = &gst_element_pipeline;
+		stream->sourceConfigured = true;
+		pthread_mutex_unlock(&stream->sourceLock);
 		mInterfaceGstPlayer->mSourceSetupCV.notify_all();
 	});
 
@@ -2222,6 +2226,22 @@ TEST_F(InterfacePlayerTests, WaitForSourceSetup_Success)
 	EXPECT_TRUE(stream->sourceConfigured);
 
 	setupThread.join();
+	stream->source = nullptr;
+	stream->sourceConfigured = false;
+}
+
+TEST_F(InterfacePlayerTests, WaitForSourceSetup_ConfiguredWithoutSourceTimesOut)
+{
+	GstMediaType mediaType = eGST_MEDIATYPE_VIDEO;
+	gst_media_stream* stream = &mPlayerContext->stream[mediaType];
+	// Readiness without a published source must not be reported as setup completion.
+	stream->source = nullptr;
+	stream->sourceConfigured = true;
+
+	bool result = mInterfaceGstPlayer->WaitForSourceSetup(mediaType);
+
+	EXPECT_FALSE(result);
+	stream->sourceConfigured = false;
 }
 
 TEST_F(InterfacePlayerTests, WaitForSourceSetup_Timeout)
