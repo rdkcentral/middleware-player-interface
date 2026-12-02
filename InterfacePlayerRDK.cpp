@@ -1644,6 +1644,8 @@ void InterfacePlayerRDK::TearDownStream(int type)
 	pthread_mutex_lock(&stream->sourceLock);
 	stream->bufferUnderrun = false;
 	stream->eosReached = false;
+	// Invalidation is itself a generation change: any later change made while unlocked is a replacement.
+	teardownGeneration = BumpStreamGeneration(stream);
 	usingClosedCaptionsControl = interfacePlayerPriv->gstPrivateContext->usingClosedCaptionsControl;
 	if (stream->format != GST_FORMAT_INVALID || stream->sinkbin || stream->source ||
 		(mediaType == eGST_MEDIATYPE_SUBTITLE && usingClosedCaptionsControl))
@@ -1652,8 +1654,6 @@ void InterfacePlayerRDK::TearDownStream(int type)
 		sinkbin = stream->sinkbin ? GST_ELEMENT(gst_object_ref(stream->sinkbin)) : nullptr;
 		source = stream->source ? GST_ELEMENT(gst_object_ref(stream->source)) : nullptr;
 		stream->sourceConfigured = false;
-		// Invalidation is itself a generation change: any later change made while unlocked is a replacement.
-		teardownGeneration = BumpStreamGeneration(stream);
 	}
 	pthread_mutex_unlock(&stream->sourceLock);
 
@@ -1759,33 +1759,40 @@ void InterfacePlayerRDK::TearDownStream(int type)
 		g_clear_object(&sinkbin);
 		g_clear_object(&source);
 	}
-	if (mediaType == eGST_MEDIATYPE_VIDEO)
+	// Handles are detached in the same critical section that decides whether a replacement exists, so a
+	// replacement published after that decision cannot have its handles cleared by this teardown.
+	GstElement* detachedVideoSink = nullptr;
+	GstElement* detachedVideoDec = nullptr;
+	GstElement* detachedSubtitleSink = nullptr;
+	pthread_mutex_lock(&stream->sourceLock);
+	replaced = (CurrentStreamGeneration(stream) != teardownGeneration) || (stream->sinkbin != nullptr) || (stream->source != nullptr);
+	if (!replaced)
 	{
-		// video_sink is read under the video stream lock by SendNewSegmentEventForSource, so clear it under the same lock.
-		// Handles belonging to a replacement are left in place.
-		if (!replaced)
+		if (mediaType == eGST_MEDIATYPE_VIDEO)
 		{
-			GstElement* videoSink = nullptr;
-			pthread_mutex_lock(&stream->sourceLock);
-			videoSink = interfacePlayerPriv->gstPrivateContext->video_sink;
+			detachedVideoSink = interfacePlayerPriv->gstPrivateContext->video_sink;
 			interfacePlayerPriv->gstPrivateContext->video_sink = nullptr;
-			pthread_mutex_unlock(&stream->sourceLock);
-			MW_LOG_MIL("[RDKEMW-27866] TearDownStream: video_sink cleared under sourceLock, unref performed unlocked sink=%p", (void*)videoSink);
-			g_clear_object(&videoSink);
-			g_clear_object(&interfacePlayerPriv->gstPrivateContext->video_dec);
+			detachedVideoDec = interfacePlayerPriv->gstPrivateContext->video_dec;
+			interfacePlayerPriv->gstPrivateContext->video_dec = nullptr;
+		}
+		else if (mediaType == eGST_MEDIATYPE_SUBTITLE)
+		{
+			detachedSubtitleSink = interfacePlayerPriv->gstPrivateContext->subtitle_sink;
+			interfacePlayerPriv->gstPrivateContext->subtitle_sink = nullptr;
 		}
 	}
-	else if (mediaType == eGST_MEDIATYPE_AUDIO)
+	pthread_mutex_unlock(&stream->sourceLock);
+	if (replaced)
+	{
+		MW_LOG_WARN("[RDKEMW-27866] TearDownStream: mediaType[%d] handles of replacement preserved (generation changed)", mediaType);
+	}
+	g_clear_object(&detachedVideoSink);
+	g_clear_object(&detachedVideoDec);
+	g_clear_object(&detachedSubtitleSink);
+	if (mediaType == eGST_MEDIATYPE_AUDIO)
 	{
 		g_clear_object(&interfacePlayerPriv->gstPrivateContext->audio_dec);
 		g_clear_object(&interfacePlayerPriv->gstPrivateContext->audio_sink);
-	}
-	else if (mediaType == eGST_MEDIATYPE_SUBTITLE)
-	{
-		if (!replaced)
-		{
-			g_clear_object(&interfacePlayerPriv->gstPrivateContext->subtitle_sink);
-		}
 	}
 	tearDownCb(false, mediaType);
 	{
@@ -2557,14 +2564,16 @@ static void gst_found_source(GObject * object, GObject * orig, GParamSpec * pspe
 		GstElement* oldSource = stream->source;
 		stream->source = GST_ELEMENT(gst_object_ref(foundSource));
 		stream->sourceConfigured = false;
-		BumpStreamGeneration(stream);
+		uint64_t publishGeneration = BumpStreamGeneration(stream);
 		pthread_mutex_unlock(&stream->sourceLock);
 		g_clear_object(&oldSource);
 		gstInitializeSource(pInterfacePlayerRDK, G_OBJECT(foundSource), mediaType);
 		// Mark the source configured only if it is still the current source. A teardown or a replacement
 		// during initialization must not be reported as ready.
+		// Ready only if this source is still current AND no teardown or replacement ran during initialization.
+		// Teardown leaves stream->source assigned while it works unlocked, so the generation is what catches it.
 		pthread_mutex_lock(&stream->sourceLock);
-		if (stream->source == foundSource)
+		if (stream->source == foundSource && CurrentStreamGeneration(stream) == publishGeneration)
 		{
 			stream->sourceConfigured = true;
 		}
@@ -2631,6 +2640,8 @@ class ScopedGstElementRef
 public:
 	explicit ScopedGstElementRef(GstElement* element) : mElement(element) {}
 	~ScopedGstElementRef() { g_clear_object(&mElement); }
+	/** Releases the current reference and adopts @p element (already owned by the caller). */
+	void adopt(GstElement* element) { g_clear_object(&mElement); mElement = element; }
 	ScopedGstElementRef(const ScopedGstElementRef&) = delete;
 	ScopedGstElementRef& operator=(const ScopedGstElementRef&) = delete;
 
@@ -2644,7 +2655,7 @@ private:
  *        References to the previously published pair are released after sourceLock is dropped.
  * @param[in] markConfigured whether the pair is ready for SendHelper once published
  */
-static void PublishStreamElements(gst_media_stream* stream, GstElement* sinkbin, GstElement* source, bool markConfigured)
+static uint64_t PublishStreamElements(gst_media_stream* stream, GstElement* sinkbin, GstElement* source, bool markConfigured)
 {
 	GstElement* previousSinkbin = nullptr;
 	GstElement* previousSource = nullptr;
@@ -2660,6 +2671,7 @@ static void PublishStreamElements(gst_media_stream* stream, GstElement* sinkbin,
 			   (void*)sinkbin, (void*)source, markConfigured, (unsigned long long)publishGeneration);
 	g_clear_object(&previousSinkbin);
 	g_clear_object(&previousSource);
+	return publishGeneration;
 }
 
 /**
@@ -2687,6 +2699,50 @@ static void DetachStreamElements(gst_media_stream* stream, GstElement* sinkbin, 
 			   (void*)sinkbin, ownedSinkbin != nullptr, (void*)source, ownedSource != nullptr);
 	g_clear_object(&ownedSinkbin);
 	g_clear_object(&ownedSource);
+}
+
+/**
+ * @brief Returns true if the stream's generation is still the one returned by a publication.
+ *        A change means teardown or a replacement ran since, so the caller must roll back its work.
+ */
+static bool StreamGenerationUnchanged(gst_media_stream* stream, uint64_t generation)
+{
+	pthread_mutex_lock(&stream->sourceLock);
+	bool unchanged = (CurrentStreamGeneration(stream) == generation);
+	pthread_mutex_unlock(&stream->sourceLock);
+	return unchanged;
+}
+
+/**
+ * @brief Publishes a playbin/sinkbin as the stream's current sinkbin (no source; the source is found later).
+ *        The stream takes its own reference. The previous sinkbin reference is released after sourceLock is dropped.
+ * @return generation of this publication, for StreamGenerationUnchanged()
+ */
+static uint64_t PublishStreamSinkbin(gst_media_stream* stream, GstElement* sinkbin)
+{
+	GstElement* previousSinkbin = nullptr;
+	pthread_mutex_lock(&stream->sourceLock);
+	previousSinkbin = stream->sinkbin;
+	stream->sinkbin = GST_ELEMENT(gst_object_ref(sinkbin));
+	uint64_t publishGeneration = BumpStreamGeneration(stream);
+	pthread_mutex_unlock(&stream->sourceLock);
+	g_clear_object(&previousSinkbin);
+	return publishGeneration;
+}
+
+/**
+ * @brief Replaces the video sink handle. Every writer uses this, so readers that snapshot the handle under the
+ *        video stream lock see a consistent pointer. The previous reference is released after the lock is dropped.
+ */
+static void ReplaceVideoSink(GstPlayerPriv* context, GstElement* newSink)
+{
+	gst_media_stream* videoStream = &context->stream[eGST_MEDIATYPE_VIDEO];
+	GstElement* previousSink = nullptr;
+	pthread_mutex_lock(&videoStream->sourceLock);
+	previousSink = context->video_sink;
+	context->video_sink = newSink ? GST_ELEMENT(gst_object_ref(newSink)) : nullptr;
+	pthread_mutex_unlock(&videoStream->sourceLock);
+	g_clear_object(&previousSink);
 }
 
 /**
@@ -2836,11 +2892,12 @@ void InterfacePlayerRDK::SetupClosedCaptionControlStream()
 			stream->sinkbin = streamSinkbin;
 			stream->sourceConfigured = true;
 			BumpStreamGeneration(stream);
+			// Take our own reference while sourceLock still guarantees the stream's reference is alive, so teardown
+			// cannot release the bin before we hold it. The calls below use the local pointer, not the stream field.
+			GstElement* sinkbinUse = GST_ELEMENT(gst_object_ref(streamSinkbin));
 			pthread_mutex_unlock(&stream->sourceLock);
 			published = true;
-			// Teardown may detach and release the published bin once sourceLock is dropped. Hold our own
-			// reference for the calls below, and use the local pointer rather than the unlocked stream field.
-			ScopedGstElementRef sinkbinUse(GST_ELEMENT(gst_object_ref(streamSinkbin)));
+			ScopedGstElementRef sinkbinOwner(sinkbinUse);
 
 			MW_LOG_INFO("Added subtitle bin with %s %p to pipeline",
 						GST_ELEMENT_NAME(privatePlayer->gstPrivateContext->subtitle_sink),
@@ -2873,6 +2930,9 @@ int InterfacePlayerRDK::SetupStream(int streamId,  void *playerInstance, std::st
 	InterfacePlayerRDK* pInterfacePlayerRDK = (InterfacePlayerRDK*)playerInstance;
 	InterfacePlayerPriv* privatePlayer = pInterfacePlayerRDK->GetPrivatePlayer();
 	gst_media_stream* stream = &pInterfacePlayerRDK->interfacePlayerPriv->gstPrivateContext->stream[streamId];
+	// Playbin path: the local bin reference is owned here so it is released on every return.
+	GstElement* sinkbin = nullptr;
+	ScopedGstElementRef sinkbinOwner(nullptr);
 	if (eGST_MEDIATYPE_SUBTITLE == streamId)
 	{
 		if(m_gstConfigParam->gstreamerSubsEnabled)
@@ -2957,10 +3017,19 @@ int InterfacePlayerRDK::SetupStream(int streamId,  void *playerInstance, std::st
 				// so teardown can detach the pair without freeing the elements used by the setup steps that follow.
 				ScopedGstElementRef sinkbinOwner(streamSinkbin);
 				ScopedGstElementRef sourceOwner(streamSource);
-				PublishStreamElements(stream, streamSinkbin, streamSource, true);
+				uint64_t publishedGeneration = PublishStreamElements(stream, streamSinkbin, streamSource, true);
 
 				gst_bin_add(GST_BIN(interfacePlayerPriv->gstPrivateContext->pipeline), streamSource);
 				gst_bin_add(GST_BIN(interfacePlayerPriv->gstPrivateContext->pipeline), streamSinkbin);
+				if (!StreamGenerationUnchanged(stream, publishedGeneration))
+				{
+					// Teardown ran between publication and insertion, so it could not remove these elements.
+					MW_LOG_WARN("[RDKEMW-27866] SetupStream: rialto subtitle setup superseded before insertion, rolling back");
+					gst_bin_remove(GST_BIN(interfacePlayerPriv->gstPrivateContext->pipeline), streamSinkbin);
+					gst_bin_remove(GST_BIN(interfacePlayerPriv->gstPrivateContext->pipeline), streamSource);
+					DetachStreamElements(stream, streamSinkbin, streamSource);
+					return -1;
+				}
 
 				if (!gst_element_link(streamSource, streamSinkbin))
 				{
@@ -3020,10 +3089,19 @@ int InterfacePlayerRDK::SetupStream(int streamId,  void *playerInstance, std::st
 				// locals below stay valid for the setup steps that follow, even if teardown detaches the pair.
 				ScopedGstElementRef sinkbinOwner(streamSinkbin);
 				ScopedGstElementRef sourceOwner(streamSource);
-				PublishStreamElements(stream, streamSinkbin, streamSource, true);
+				uint64_t publishedGeneration = PublishStreamElements(stream, streamSinkbin, streamSource, true);
 				g_object_set(G_OBJECT(streamSinkbin), "sync", FALSE, NULL);
 
 				gst_bin_add_many(GST_BIN(interfacePlayerPriv->gstPrivateContext->pipeline), streamSource, streamSinkbin, NULL);		/* Add source and sink to the current pipeline */
+				if (!StreamGenerationUnchanged(stream, publishedGeneration))
+				{
+					// Teardown ran between publication and insertion, so it could not remove these elements.
+					MW_LOG_WARN("[RDKEMW-27866] SetupStream: subtec subtitle setup superseded before insertion, rolling back");
+					gst_bin_remove(GST_BIN(interfacePlayerPriv->gstPrivateContext->pipeline), streamSource);
+					gst_bin_remove(GST_BIN(interfacePlayerPriv->gstPrivateContext->pipeline), streamSinkbin);
+					DetachStreamElements(stream, streamSinkbin, streamSource);
+					return -1;
+				}
 
 				if (!gst_element_link_many(streamSource, streamSinkbin, NULL))			/* forms a GstElement link chain; linking stream->source to stream->sinkbin */
 				{
@@ -3057,7 +3135,8 @@ int InterfacePlayerRDK::SetupStream(int streamId,  void *playerInstance, std::st
 			MW_LOG_ERR("Failed to create playbin for track[%d]", streamId);
 			return -1;
 		}
-		stream->sinkbin = GST_ELEMENT(gst_object_ref_sink(playbin));	/* Retain a counted reference to the playbin. */
+		sinkbin = GST_ELEMENT(gst_object_ref_sink(playbin));	/* Local counted reference to the playbin, released on every return. */
+		sinkbinOwner.adopt(sinkbin);
 
 		if (m_gstConfigParam->tcpServerSink)
 		{
@@ -3068,12 +3147,12 @@ int InterfacePlayerRDK::SetupStream(int streamId,  void *playerInstance, std::st
 			if (eGST_MEDIATYPE_VIDEO == streamId)
 			{
 				g_object_set (G_OBJECT (sink), "port", tcp_port,"host","127.0.0.1",NULL);
-				g_object_set(stream->sinkbin, "video-sink", sink, NULL);
+				g_object_set(sinkbin, "video-sink", sink, NULL);
 			}
 			else if (eGST_MEDIATYPE_AUDIO == streamId)
 			{
 				g_object_set (G_OBJECT (sink), "port", (tcp_port>0)?tcp_port+1:tcp_port,"host","127.0.0.1",NULL);
-				g_object_set(stream->sinkbin, "audio-sink", sink, NULL);
+				g_object_set(sinkbin, "audio-sink", sink, NULL);
 			}
 		}
 		else if (interfacePlayerPriv->gstPrivateContext->usingRialtoSink && eGST_MEDIATYPE_VIDEO == streamId)
@@ -3083,14 +3162,14 @@ int InterfacePlayerRDK::SetupStream(int streamId,  void *playerInstance, std::st
 			if (vidsink)
 			{
 				MW_LOG_INFO("Created rialtomsevideosink: %s", GST_ELEMENT_NAME(vidsink));
-				g_object_set(stream->sinkbin, "video-sink", vidsink, NULL);				/* In the stream->sinkbin, set the video-sink property to vidsink */
+				g_object_set(sinkbin, "video-sink", vidsink, NULL);				/* In the sinkbin, set the video-sink property to vidsink */
 				GstMediaFormat mediaFormat = (GstMediaFormat)m_gstConfigParam->media;
 				if(eGST_MEDIAFORMAT_HLS == mediaFormat)
 				{
 					MW_LOG_INFO("setting has-drm=false for clear HLS/TS playback");
 					g_object_set(vidsink, "has-drm", FALSE, NULL);
 				}
-				interfacePlayerPriv->gstPrivateContext->video_sink = GST_ELEMENT(gst_object_ref(vidsink));
+				ReplaceVideoSink(interfacePlayerPriv->gstPrivateContext, vidsink);
 
                                 // RDKEMW-18286: Set show-video-window=FALSE at sink creation time.
                                 // This is the EARLIEST possible point. The Rialto delegate will queue
@@ -3110,8 +3189,7 @@ int InterfacePlayerRDK::SetupStream(int streamId,  void *playerInstance, std::st
 			else
 			{
 				MW_LOG_ERR("Failed to create rialtomsevideosink");
-				g_clear_object(&stream->sinkbin);
-				return -1;
+						return -1;
 			}
 		}
 		else if (interfacePlayerPriv->gstPrivateContext->usingRialtoSink && eGST_MEDIATYPE_AUDIO == streamId)
@@ -3121,19 +3199,18 @@ int InterfacePlayerRDK::SetupStream(int streamId,  void *playerInstance, std::st
 			if(audSink)
 			{
 				MW_LOG_INFO("Created rialtomseaudiosink : %s",GST_ELEMENT_NAME(audSink));
-				g_object_set(stream->sinkbin, "audio-sink", audSink, NULL);
+				g_object_set(sinkbin, "audio-sink", audSink, NULL);
 				interfacePlayerPriv->gstPrivateContext->audio_sink = GST_ELEMENT(gst_object_ref(audSink));
 			}
 			else
 			{
 				MW_LOG_ERR("Failed to create rialtomseaudiosink");
-				g_clear_object(&stream->sinkbin);
-				return -1;
+						return -1;
 			}
 		}
 		else if (interfacePlayerPriv->gstPrivateContext->using_westerossink && eGST_MEDIATYPE_VIDEO == streamId)
 		{
-			GstElement* vidsink = interfacePlayerPriv->socInterface->GetVideoSink(stream->sinkbin);
+			GstElement* vidsink = interfacePlayerPriv->socInterface->GetVideoSink(sinkbin);
 			(void)vidsink;
 		}
 
@@ -3149,34 +3226,42 @@ int InterfacePlayerRDK::SetupStream(int streamId,  void *playerInstance, std::st
 				gst_app_sink_set_caps (GST_APP_SINK(appsink), caps);
 				g_object_set (G_OBJECT(appsink), "emit-signals", TRUE, "sync", TRUE, NULL);
 				privatePlayer->SignalConnect(appsink, "new-sample", G_CALLBACK (InterfacePlayerRDK_OnVideoSample), this);
-				g_object_set(stream->sinkbin, "video-sink", appsink, NULL);
-				GstObject **oldobj = (GstObject **)&interfacePlayerPriv->gstPrivateContext->video_sink;
-				GstObject *newobj = (GstObject *)appsink;
-				gst_object_replace( oldobj, newobj );
+				g_object_set(sinkbin, "video-sink", appsink, NULL);
+				ReplaceVideoSink(interfacePlayerPriv->gstPrivateContext, appsink);
 			}
 		}
 #endif
 	}
-	if (!gst_bin_add(GST_BIN(interfacePlayerPriv->gstPrivateContext->pipeline), stream->sinkbin))
+	// Publish before the deep-notify connect below, which matches the bin against the stream's current sinkbin.
+	// Insertion is verified afterwards: a teardown that ran in between could not have removed the bin.
+	uint64_t publishedGeneration = PublishStreamSinkbin(stream, sinkbin);
+	if (!gst_bin_add(GST_BIN(interfacePlayerPriv->gstPrivateContext->pipeline), sinkbin))
 	{
 		MW_LOG_ERR("Failed to add playbin for track[%d] to pipeline", streamId);
-		g_clear_object(&stream->sinkbin);
+		DetachStreamElements(stream, sinkbin, nullptr);
+		return -1;
+	}
+	if (!StreamGenerationUnchanged(stream, publishedGeneration))
+	{
+		MW_LOG_WARN("[RDKEMW-27866] SetupStream: playbin for track[%d] superseded before insertion, rolling back", streamId);
+		gst_bin_remove(GST_BIN(interfacePlayerPriv->gstPrivateContext->pipeline), sinkbin);
+		DetachStreamElements(stream, sinkbin, nullptr);
 		return -1;
 	}
 
 	gint flags;
-	g_object_get(stream->sinkbin, "flags", &flags, NULL);									/* Read the state of the current flags */
+	g_object_get(sinkbin, "flags", &flags, NULL);									/* Read the state of the current flags */
 	MW_LOG_MIL("playbin flags1: 0x%x", flags);
 
 	bool isSub = (eGST_MEDIATYPE_SUBTITLE == streamId);
 	privatePlayer->socInterface->SetPlaybackFlags(flags, isSub);
-	g_object_set(stream->sinkbin, "flags", flags, NULL); // needed?
+	g_object_set(sinkbin, "flags", flags, NULL); // needed?
 
 	GstMediaFormat mediaFormat = (GstMediaFormat)m_gstConfigParam->media;
 	if((mediaFormat != eGST_MEDIAFORMAT_PROGRESSIVE) || ( m_gstConfigParam->appSrcForProgressivePlayback))
 	{
-		g_object_set(stream->sinkbin, "uri", "appsrc://", NULL);			/* Assign uri property to appsrc, this will enable data insertion into pipeline */
-		privatePlayer->SignalConnect(stream->sinkbin, "deep-notify::source", G_CALLBACK(gst_found_source), this);
+		g_object_set(sinkbin, "uri", "appsrc://", NULL);			/* Assign uri property to appsrc, this will enable data insertion into pipeline */
+		privatePlayer->SignalConnect(sinkbin, "deep-notify::source", G_CALLBACK(gst_found_source), this);
 	}
 	else
 	{
@@ -3191,8 +3276,8 @@ int InterfacePlayerRDK::SetupStream(int streamId,  void *playerInstance, std::st
 			gst_plugin_feature_set_rank(pluginFeature, GST_RANK_PRIMARY + 111);
 			gst_object_unref(pluginFeature);
 		}
-		g_object_set(stream->sinkbin, "uri", manifest.c_str(), NULL);
-		privatePlayer->SignalConnect(stream->sinkbin, "source-setup", G_CALLBACK(httpsoup_source_setup), this);
+		g_object_set(sinkbin, "uri", manifest.c_str(), NULL);
+		privatePlayer->SignalConnect(sinkbin, "source-setup", G_CALLBACK(httpsoup_source_setup), this);
 	}
 
 	if (( ((mediaFormat == eGST_MEDIAFORMAT_DASH || mediaFormat == eGST_MEDIAFORMAT_HLS_MP4) &&
@@ -3202,24 +3287,24 @@ int InterfacePlayerRDK::SetupStream(int streamId,  void *playerInstance, std::st
 		 m_gstConfigParam->enablePTSReStamp))
 	{
 		// Send the media_stream object so that qtdemux can be instantly mapped to media type without caps/parent check
-		g_signal_connect(stream->sinkbin, "element_setup", G_CALLBACK(element_setup_cb), pInterfacePlayerRDK);
+		g_signal_connect(sinkbin, "element_setup", G_CALLBACK(element_setup_cb), pInterfacePlayerRDK);
 	}
 	if (eGST_MEDIATYPE_VIDEO == streamId && (mediaFormat==eGST_MEDIAFORMAT_DASH || mediaFormat==eGST_MEDIAFORMAT_HLS_MP4))
 	{
 		// enable multiqueue
 		int MaxGstVideoBufBytes = m_gstConfigParam->videoBufBytes;
 		MW_LOG_INFO("Setting gst Video buffer size bytes to %d", MaxGstVideoBufBytes);
-		privatePlayer->socInterface->SetVideoBufferSize(stream->sinkbin, MaxGstVideoBufBytes);
+		privatePlayer->socInterface->SetVideoBufferSize(sinkbin, MaxGstVideoBufBytes);
 	}
 	if (eGST_MEDIATYPE_AUDIO == streamId)
 	{
 		privatePlayer->socInterface->ConfigurePluginPriority();
 	}
-	if (!gst_element_sync_state_with_parent(stream->sinkbin))
+	if (!gst_element_sync_state_with_parent(sinkbin))
 	{
 		MW_LOG_ERR("Failed to activate playbin for track[%d]", streamId);
-		gst_bin_remove(GST_BIN(interfacePlayerPriv->gstPrivateContext->pipeline), stream->sinkbin);
-		g_clear_object(&stream->sinkbin);
+		gst_bin_remove(GST_BIN(interfacePlayerPriv->gstPrivateContext->pipeline), sinkbin);
+		DetachStreamElements(stream, sinkbin, nullptr);
 		return -1;
 	}
 	return 0;
@@ -3878,7 +3963,12 @@ bool InterfacePlayerRDK::WaitForSourceSetup(int mediaType)
 			// mSourceSetupMutex held, so spurious wakeups are handled. mSourceSetupMutex is released
 			// before sourceLock is taken below, so the two locks are never nested.
 			std::unique_lock<std::mutex> lock(mSourceSetupMutex);
-			mSourceSetupCV.wait_for(lock, pollInterval, [this] { return mPauseInjector; });
+			const auto pollDeadline = std::chrono::steady_clock::now() + pollInterval;
+			// Explicit loop: the condition is re-checked with mSourceSetupMutex held after every wakeup.
+			while (!mPauseInjector && std::chrono::steady_clock::now() < pollDeadline)
+			{
+				mSourceSetupCV.wait_until(lock, pollDeadline);
+			}
 			pauseInjector = mPauseInjector;
 		}
 		if (pauseInjector)
@@ -6036,7 +6126,7 @@ static GstBusSyncReply bus_sync_handler(GstBus * bus, GstMessage * msg, Interfac
 					 g_object_get(pInterfacePlayerRDK->privateContext->pipeline, "video-sink", &videoSink, NULL); - reports NULL
 					 note: alternate "window-set" works as well
 					 */
-					gst_object_replace((GstObject **)&privatePlayer->gstPrivateContext->video_sink, msg->src);
+					ReplaceVideoSink(privatePlayer->gstPrivateContext, GST_ELEMENT(msg->src));
 					privatePlayer->socInterface->DiscoverVideoSinkProperties(
 						privatePlayer->gstPrivateContext->video_sink);
 
