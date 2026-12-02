@@ -672,6 +672,7 @@ void InterfacePlayerRDK::ConfigurePipeline(StreamCodecInfo&& codecInfo,
 		stream->resetPosition = true;
 		stream->eosReached = false;
 		stream->firstBufferProcessed = false;
+		BumpStreamReset(stream);
 		pthread_mutex_unlock(&stream->sourceLock);
 	}
 	for (int i = 0; i < GST_TRACK_COUNT; i++)
@@ -1669,6 +1670,12 @@ void InterfacePlayerRDK::TearDownStream(int type)
 		teardownStream = true;
 		sinkbin = stream->sinkbin ? GST_ELEMENT(gst_object_ref(stream->sinkbin)) : nullptr;
 		source = stream->source ? GST_ELEMENT(gst_object_ref(stream->source)) : nullptr;
+		// The stream's references move to the teardown here, under the lock, and the stream's pointers are cleared.
+		// From now on gst_found_source cannot match this bin, so a delayed notification cannot publish into it.
+		ownedSinkbin = stream->sinkbin;
+		stream->sinkbin = nullptr;
+		ownedSource = stream->source;
+		stream->source = nullptr;
 		stream->sourceConfigured = false;
 	}
 	pthread_mutex_unlock(&stream->sourceLock);
@@ -1734,16 +1741,6 @@ void InterfacePlayerRDK::TearDownStream(int type)
 			}
 		}
 		pthread_mutex_lock(&stream->sourceLock);
-		if (stream->sinkbin == (sinkbin ? sinkbin : nullptr))
-		{
-			ownedSinkbin = stream->sinkbin;
-			stream->sinkbin = nullptr;
-		}
-		if (stream->source == (source ? source : nullptr))
-		{
-			ownedSource = stream->source;
-			stream->source = nullptr;
-		}
 		// A replacement is any configuration or publication made while unlocked. It is detected by a generation
 		// change, which also covers a replacement whose format is set but whose elements are not yet published.
 		replaced = (CurrentStreamGeneration(stream) != teardownGeneration) || (stream->sinkbin != nullptr) || (stream->source != nullptr);
@@ -3415,7 +3412,7 @@ static void SendNewSegmentEventForSource(InterfacePlayerPriv* priv, int type, Gs
  * pendingSeek/resetPosition are consumed only when @p source is still the configured stream source,
  * so events and state changes never apply to a replacement source.
  */
-static void SendGstEventsForSource(InterfacePlayerPriv* priv, int mediaType, GstElement* source, GstClockTime pts, int enableGstPosQuery, bool enablePTSReStamp, int vodTrickModeFPS)
+static bool SendGstEventsForSource(InterfacePlayerPriv* priv, int mediaType, GstElement* source, GstClockTime pts, int enableGstPosQuery, bool enablePTSReStamp, int vodTrickModeFPS, uint64_t resetGeneration, bool checkReset)
 {
 	GstPlayerPriv* gstPrivateContext = priv->gstPrivateContext;
 	gst_media_stream* stream = &gstPrivateContext->stream[mediaType];
@@ -3427,7 +3424,15 @@ static void SendGstEventsForSource(InterfacePlayerPriv* priv, int mediaType, Gst
 	{
 		pthread_mutex_unlock(&stream->sourceLock);
 		MW_LOG_WARN("SendGstEvents: source %p is no longer the configured source for mediaType[%d]", source, mediaType);
-		return;
+		return true;
+	}
+	// A reset requested after the caller captured its generation belongs to a newer sample. Consuming the flags here
+	// would skip that reset's events, so this stale injection is aborted and the caller drops its sample.
+	if (checkReset && CurrentStreamReset(stream) != resetGeneration)
+	{
+		pthread_mutex_unlock(&stream->sourceLock);
+		MW_LOG_WARN("[RDKEMW-27866] SendGstEvents: stale injection aborted, reset superseded for mediaType[%d]", mediaType);
+		return false;
 	}
 	// Consume the first-buffer requests under the same lock as the source check. A ResetGstEvents() or
 	// SetPendingSeek() that runs while events are being sent sets its flag again and is kept for the next sample.
@@ -3562,6 +3567,7 @@ static void SendGstEventsForSource(InterfacePlayerPriv* priv, int mediaType, Gst
 	{
 		MW_LOG_WARN("[RDKEMW-27866] SendGstEvents: source %p replaced during event send for mediaType[%d], re-armed resetPosition and pendingSeek", source, mediaType);
 	}
+	return true;
 }
 
 /**
@@ -3584,7 +3590,7 @@ void InterfacePlayerPriv::SendGstEvents(int mediaType, GstClockTime pts, int ena
 		MW_LOG_WARN("SendGstEvents: source is no longer configured for mediaType[%d]", mediaType);
 		return;
 	}
-	SendGstEventsForSource(this, mediaType, source, pts, enableGstPosQuery, enablePTSReStamp, vodTrickModeFPS);
+	SendGstEventsForSource(this, mediaType, source, pts, enableGstPosQuery, enablePTSReStamp, vodTrickModeFPS, 0, false);
 	gst_object_unref(source);
 }
 
@@ -4179,7 +4185,12 @@ bool InterfacePlayerRDK::SendHelper(int type, MediaSample&& sample, bool initFra
 	{
 		//Send Gst Event when first buffer received after new tune, seek or period change
 		int enableGstQuery = m_gstConfigParam->enableGstPosQuery;
-		SendGstEventsForSource(interfacePlayerPriv, (int)mediaType, source, pts, enableGstQuery, m_gstConfigParam->enablePTSReStamp, m_gstConfigParam->vodTrickModeFPS);
+		if (!SendGstEventsForSource(interfacePlayerPriv, (int)mediaType, source, pts, enableGstQuery, m_gstConfigParam->enablePTSReStamp, m_gstConfigParam->vodTrickModeFPS, resetGeneration, true))
+		{
+			// A reset arrived after this sample was captured: its first-buffer events belong to the newer sample.
+			gst_object_unref(source);
+			return false;
+		}
 
 		// included to fix av sync / trickmode speed issues
 		// Also add check for trick-play on 1st frame.
