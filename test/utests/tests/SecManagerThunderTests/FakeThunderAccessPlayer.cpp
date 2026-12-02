@@ -29,6 +29,7 @@
 
 #include <deque>
 #include <map>
+#include <mutex>
 #include <vector>
 
 /**
@@ -60,6 +61,7 @@ struct FakeThunderControl
 	std::vector<std::string> unsubscribed;
 	/** Return value for SubscribeEvent. */
 	bool subscribeResult;
+	std::function<void(const std::string&)> onInvoke;
 	void reset();
 };
 
@@ -72,6 +74,7 @@ void FakeThunderControl::reset()
 	handlers.clear();
 	unsubscribed.clear();
 	subscribeResult = true;
+	onInvoke = nullptr;
 }
 
 extern FakeThunderControl &g_FakeThunder;
@@ -96,18 +99,24 @@ bool ThunderAccessPlayer::InvokeJSONRPC(const std::string& method, const JsonObj
 										JsonObject &result, const uint32_t waitTime)
 {
 	(void)waitTime;
-	g_FakeThunder.calls.push_back(ThunderCall{pluginCallsign, method, param});
-
-	if (!g_FakeThunder.responses.empty())
+	std::pair<bool, JsonObject> response;
 	{
-		auto front = g_FakeThunder.responses.front();
-		g_FakeThunder.responses.pop_front();
-		result = front.second;
-		return front.first;
+		static std::mutex invokeMutex;
+		std::lock_guard<std::mutex> lock(invokeMutex);
+		g_FakeThunder.calls.push_back(ThunderCall{pluginCallsign, method, param});
+		response = g_FakeThunder.defaultResponse;
+		if (!g_FakeThunder.responses.empty())
+		{
+			response = g_FakeThunder.responses.front();
+			g_FakeThunder.responses.pop_front();
+		}
 	}
-
-	result = g_FakeThunder.defaultResponse.second;
-	return g_FakeThunder.defaultResponse.first;
+	if (g_FakeThunder.onInvoke)
+	{
+		g_FakeThunder.onInvoke(method);
+	}
+	result = response.second;
+	return response.first;
 }
 
 bool ThunderAccessPlayer::SubscribeEvent(

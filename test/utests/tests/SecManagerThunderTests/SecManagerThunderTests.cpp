@@ -41,6 +41,10 @@
 #include <string>
 #include <vector>
 #include <cstring>
+#include <chrono>
+#include <future>
+#include <mutex>
+#include <thread>
 
 #include "ContentSecurityManager.h"
 #include "SecManagerThunder.h"
@@ -78,6 +82,7 @@ struct FakeThunderControl
 	std::map<std::string, std::function<void(const WPEFramework::Core::JSON::VariantContainer &)>> handlers;
 	std::vector<std::string> unsubscribed;
 	bool subscribeResult;
+	std::function<void(const std::string&)> onInvoke;
 	void reset();
 };
 extern FakeThunderControl &g_FakeThunder;
@@ -480,6 +485,96 @@ TEST_F(SecManagerThunderTests, AcquireSuccessGarbageBase64Fails)
 /* MAX_LICENSE_REQUEST_ATTEMPTS == 2, so a retryable failure produces */
 /* exactly 2 JSON-RPC calls before giving up.                         */
 /* ================================================================== */
+
+TEST_F(SecManagerThunderTests, ParallelSessionStateCompletesWhileLicenseRpcIsBlocked)
+{
+	std::promise<void> rpcEntered;
+	std::promise<void> releaseRpc;
+	auto rpcEnteredFuture = rpcEntered.get_future();
+	auto releaseRpcFuture = releaseRpc.get_future().share();
+	g_FakeThunder.onInvoke = [&](const std::string& method) {
+		if (method == "openPlaybackSession")
+		{
+			rpcEntered.set_value();
+			releaseRpcFuture.wait();
+		}
+	};
+	g_FakeThunder.responses.push_back({true, FailureContext(200, 1)});
+	JsonObject stateResponse;
+	stateResponse["success"] = true;
+	g_FakeThunder.responses.push_back({true, stateResponse});
+
+	ContentSecurityManagerSession session;
+	int32_t status = 0, reason = 0, business = 0;
+	char* license = nullptr;
+	size_t licenseLength = 0;
+	auto acquire = std::async(std::launch::async, [&] {
+		return mSec->AcquireLicenseOpenOrUpdate("player", "app", "u", kMoneyTrace, nullptr,
+			"meta", 4, "req", 3, "ks", "stream", "token", 5, session,
+			&license, &licenseLength, &status, &reason, &business, false, 0);
+	});
+
+	const auto entered = rpcEnteredFuture.wait_for(std::chrono::seconds(2));
+	EXPECT_EQ(entered, std::future_status::ready);
+	auto state = std::async(std::launch::async, [&] {
+		return mSec->SetDrmSessionState("parallel-session", true);
+	});
+	EXPECT_EQ(state.wait_for(std::chrono::milliseconds(250)), std::future_status::ready);
+	EXPECT_EQ(acquire.wait_for(std::chrono::milliseconds(0)), std::future_status::timeout);
+	releaseRpc.set_value();
+	EXPECT_TRUE(state.get());
+	EXPECT_FALSE(acquire.get());
+	EXPECT_EQ(status, 200);
+	EXPECT_EQ(reason, 1);
+	free(license);
+}
+
+TEST_F(SecManagerThunderTests, ParallelSessionStateCompletesDuringLicenseRetryDelay)
+{
+	std::promise<void> firstRpc;
+	auto firstRpcFuture = firstRpc.get_future();
+	std::once_flag firstRpcOnce;
+	g_FakeThunder.onInvoke = [&](const std::string& method) {
+		if (method == "openPlaybackSession")
+		{
+			std::call_once(firstRpcOnce, [&] { firstRpc.set_value(); });
+		}
+	};
+	g_FakeThunder.responses.push_back({true, FailureContext(200, 3)});
+	JsonObject stateResponse;
+	stateResponse["success"] = true;
+	g_FakeThunder.responses.push_back({true, stateResponse});
+	g_FakeThunder.responses.push_back({true, SuccessResponse("retry-session", B64("license", 7))});
+
+	ContentSecurityManagerSession session;
+	int32_t status = 0, reason = 0, business = 0;
+	char* license = nullptr;
+	size_t licenseLength = 0;
+	auto acquire = std::async(std::launch::async, [&] {
+		return mSec->AcquireLicenseOpenOrUpdate("player", "app", "u", kMoneyTrace, nullptr,
+			"meta", 4, "req", 3, "ks", "stream", "token", 5, session,
+			&license, &licenseLength, &status, &reason, &business, false, 1000);
+	});
+
+	EXPECT_EQ(firstRpcFuture.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+	std::this_thread::sleep_for(std::chrono::milliseconds(100));
+	auto state = std::async(std::launch::async, [&] {
+		return mSec->SetDrmSessionState("parallel-session", true);
+	});
+	EXPECT_EQ(state.wait_for(std::chrono::milliseconds(250)), std::future_status::ready);
+	EXPECT_EQ(acquire.wait_for(std::chrono::milliseconds(0)), std::future_status::timeout);
+	EXPECT_TRUE(state.get());
+	EXPECT_TRUE(acquire.get());
+	EXPECT_EQ(session.getSessionID(), "retry-session");
+	EXPECT_EQ(licenseLength, 7u);
+	EXPECT_NE(license, nullptr);
+	if (license)
+	{
+		EXPECT_EQ(std::string(license, licenseLength), "license");
+	}
+	EXPECT_EQ(CallsTo("openPlaybackSession").size(), 2u);
+	free(license);
+}
 
 TEST_F(SecManagerThunderTests, Err_200_1_GeneralFailureNoRetry)
 {

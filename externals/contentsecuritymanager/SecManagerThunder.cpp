@@ -189,7 +189,7 @@ bool SecManagerThunder::AcquireLicenseOpenOrUpdate( std::string clientId, std::s
 #endif
 
 	{
-		std::lock_guard<std::mutex> lock(mSecMutex);
+		std::unique_lock<std::mutex> lock(mSecMutex);
 		if(!accessTokenStr.empty() &&
 				!contentMetaDataStr.empty() &&
 				!licenseRequestStr.empty())
@@ -214,7 +214,10 @@ bool SecManagerThunder::AcquireLicenseOpenOrUpdate( std::string clientId, std::s
 			{
 				MW_LOG_DEBUG("[SessionIdString] SecManager request method=%s sessionId='%s' retry=%u",
 					apiName, session.getSessionID().c_str(), retryCount);
+				// Request/response objects are local; other sessions must not wait on this RPC.
+				lock.unlock();
 				rpcResult = mSecManagerObj.InvokeJSONRPC(apiName, param, response, 10000);
+				lock.lock();
 				if (rpcResult)
 				{
 					ContentSecurityManagerSession newSession;
@@ -344,7 +347,9 @@ bool SecManagerThunder::AcquireLicenseOpenOrUpdate( std::string clientId, std::s
 					{
 						++retryCount;
 						MW_LOG_WARN("SecManager license request failed, response for %s : statusCode: %d, reasonCode: %d, so retrying with delay %d, retry count : %u", apiName, *statusCode, *reasonCode, sleepTime, retryCount );
-						ms_sleep(sleepTime);						
+						lock.unlock();
+						ms_sleep(sleepTime);
+						lock.lock();
 					}
 					else
 					{

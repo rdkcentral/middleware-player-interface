@@ -65,7 +65,8 @@ public:
          */
         void CloseDrmSession(const std::string& sessionId) override;
         /* Run AcquireLicenseOpenOrUpdate is the old AcquireLicense code
-         * It is used by AcquireLicense() to for opening sessions & for calling update when this is required*/
+         * It is used by AcquireLicense() to for opening sessions & for calling update when this is required.
+         * mSecMutex protects setup/result processing, but is released during JSON-RPC and retry delays. */
         bool AcquireLicenseOpenOrUpdate( std::string clientId, std::string appId, const char* licenseUrl, const char* moneyTraceMetadata[][2],
                                                 const char* accessAttributes[][2], const char* contentMetadata, size_t contentMetadataLen,
                                                 const char* licenseRequest, size_t licenseRequestLen, const char* keySystemId,
