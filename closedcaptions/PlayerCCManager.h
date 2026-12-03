@@ -312,6 +312,16 @@ public:
 	static bool HasInstance();
 
 	/**
+	 * @fn InvalidateHandleIfExists
+	 * @brief Call InvalidateHandle(handle) on the singleton if it has already
+	 *        been created. Never creates the singleton.
+	 *        Called by the owner of a CC handle (e.g. the subtitle sink)
+	 *        before releasing it, so the CC manager cannot use it afterwards.
+	 * @param[in] handle - the handle being released
+	 */
+	static void InvalidateHandleIfExists(void *handle);
+
+	/**
 	 * @fn SetRialto
 	 * @brief Configure which CC manager subclass GetInstance() will create.
 	 *

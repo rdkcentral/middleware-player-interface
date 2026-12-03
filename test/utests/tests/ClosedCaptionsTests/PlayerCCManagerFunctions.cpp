@@ -307,6 +307,29 @@ TEST(PlayerCCManagerEnhanced, DestroyInstance_NoInstance) {
  * | 04 | Set Rialto true | SetRialto(true) | Flag set | Should Pass |
  * | 05 | Get instance | GetInstance() | Different type | Should Pass |
  */
+TEST(PlayerCCManagerEnhanced, InvalidateHandleIfExists_NoInstance_DoesNotCreateInstance) {
+    PlayerCCManager::DestroyInstance();
+    int handle = 0;
+
+    PlayerCCManager::InvalidateHandleIfExists(&handle);
+    PlayerCCManager::InvalidateHandleIfExists(nullptr);
+
+    EXPECT_FALSE(PlayerCCManager::HasInstance());
+}
+
+TEST(PlayerCCManagerEnhanced, InvalidateHandleIfExists_WithInstance_KeepsInstance) {
+    PlayerCCManagerBase* instance = PlayerCCManager::GetInstance();
+    ASSERT_NE(instance, nullptr);
+    int handle = 0;
+
+    PlayerCCManager::InvalidateHandleIfExists(&handle);
+    PlayerCCManager::InvalidateHandleIfExists(nullptr);
+
+    EXPECT_TRUE(PlayerCCManager::HasInstance());
+    EXPECT_EQ(PlayerCCManager::GetInstance(), instance);
+    PlayerCCManager::DestroyInstance();
+}
+
 TEST(PlayerCCManagerEnhanced, SetRialto_AffectsInstance) {
     std::cout << "[PlayerCCManager_Singleton_006] SetRialto_AffectsInstance - START" << std::endl;
 
