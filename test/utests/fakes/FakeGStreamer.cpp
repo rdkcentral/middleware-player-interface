@@ -111,6 +111,16 @@ GstBuffer *gst_buffer_new(void)
 	return NULL;
 }
 
+GstBuffer *gst_buffer_new_wrapped_full(GstMemoryFlags flags, gpointer data, gsize maxsize,
+	gsize offset, gsize size, gpointer user_data, GDestroyNotify notify)
+{
+	if (g_mockGStreamer != nullptr)
+	{
+		return g_mockGStreamer->gst_buffer_new_wrapped_full(flags, data, maxsize, offset, size, user_data, notify);
+	}
+	return NULL;
+}
+
 GstBuffer *gst_buffer_new_allocate(GstAllocator *allocator, gsize size, GstAllocationParams *params)
 {
 	TRACE_FUNC();
@@ -727,6 +737,18 @@ gboolean gst_object_replace(GstObject **oldobj, GstObject *newobj)
 	}
 
 	return rtn;
+}
+
+gboolean gst_object_has_as_ancestor(GstObject *object, GstObject *ancestor)
+{
+	for (GstObject *parent = object->parent; parent; parent = parent->parent)
+	{
+		if (parent == ancestor)
+		{
+			return TRUE;
+		}
+	}
+	return FALSE;
 }
 
 void gst_message_parse_stream_status(GstMessage *message, GstStreamStatusType *type,
