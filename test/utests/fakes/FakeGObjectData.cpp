@@ -17,15 +17,15 @@
  * limitations under the License.
  */
 
-/**
- * @file PlayerDirectRialtoCCManagerTests.cpp
- * @brief Test runner for PlayerDirectRialtoCCManager unit tests.
- */
+#include <glib-object.h>
 
-#include <gtest/gtest.h>
-
-int main(int argc, char **argv)
+// Keep GLib-dependent data fakes separate from mocks used by GLib-free targets.
+gpointer g_object_get_data(GObject *object, const gchar *key)
 {
-	testing::InitGoogleTest(&argc, argv);
-	return RUN_ALL_TESTS();
+	return g_datalist_get_data(&object->qdata, key);
+}
+
+void g_object_set_data(GObject *object, const gchar *key, gpointer data)
+{
+	g_datalist_set_data(&object->qdata, key, data);
 }
