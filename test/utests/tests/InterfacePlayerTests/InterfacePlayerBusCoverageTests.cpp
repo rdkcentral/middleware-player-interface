@@ -114,6 +114,10 @@ public:
 	bool ConfigureAudioSink(GstElement **audio_sink, GstObject *src, bool decStreamSync) override
 	{
 		configureAudioSinkCalls++;
+		if (configureAudioSinkResult)
+		{
+			*audio_sink = static_cast<GstElement*>(gst_object_ref(src));
+		}
 		return configureAudioSinkResult;
 	}
 	bool IsAudioOrVideoDecoder(const char *name) override
@@ -151,6 +155,8 @@ protected:
 	GstElement mAudioDec = {.object = {.name = (gchar *)"audiodec"}};
 	GstElement mAudioSink = {.object = {.name = (gchar *)"audiosink"}};
 	GstElement mSubtitleSink = {.object = {.name = (gchar *)"subtitlesink"}};
+	GstElement mVideoBin = {.object = {.name = (gchar *)"videoBin"}};
+	GstElement mAudioBin = {.object = {.name = (gchar *)"audioBin"}};
 	GstPad mSourcePad = {};
 
 	std::map<std::string, GCallback> mSignalHandlers;
@@ -169,6 +175,7 @@ protected:
 	void SetUp() override
 	{
 		g_mockGStreamer = new NiceMock<MockGStreamer>();
+		ON_CALL(*g_mockGStreamer, gst_object_ref(_)).WillByDefault(::testing::ReturnArg<0>());
 		g_mockGLib = new NiceMock<MockGLib>();
 		g_mockPlayerScheduler = new NiceMock<MockPlayerScheduler>();
 		// Handler gate: the fake GstHandlerControl reports disabled without a mock, which makes bus/signal handlers return early.
@@ -257,6 +264,16 @@ protected:
 		ASSERT_TRUE(mInterfaceGstPlayer->CreatePipeline("testPipeline", 1));
 		ASSERT_NE(mBusWatch, nullptr);
 		ASSERT_NE(mSyncHandler, nullptr);
+	}
+
+	void ActivateStreamsForSync()
+	{
+		mPlayerContext->stream[eGST_MEDIATYPE_VIDEO].sinkbin = &mVideoBin;
+		mPlayerContext->stream[eGST_MEDIATYPE_VIDEO].format = GST_FORMAT_VIDEO_ES_H264;
+		mPlayerContext->stream[eGST_MEDIATYPE_AUDIO].sinkbin = &mAudioBin;
+		mPlayerContext->stream[eGST_MEDIATYPE_AUDIO].format = GST_FORMAT_AUDIO_ES_AAC;
+		mVideoSink.object.parent = mVideoDec.object.parent = GST_OBJECT(&mVideoBin);
+		mAudioSink.object.parent = mAudioDec.object.parent = GST_OBJECT(&mAudioBin);
 	}
 
 	/* Delivers a STATE_CHANGED message through the captured async bus watch. */
@@ -569,8 +586,10 @@ TEST_F(InterfacePlayerBusCoverageTests, SyncHandler_PipelineStateChange_UpdatesP
 TEST_F(InterfacePlayerBusCoverageTests, SyncHandler_StateChangeWithGstLogging_ConfiguresAudioSinkForOtherElements)
 {
 	CreatePipelineForBus();
+	ActivateStreamsForSync();
 	mInterfaceGstPlayer->m_gstConfigParam->gstLogging = true;
 	GstElement other = {.object = {.name = (gchar *)"sourceElement"}};
+	other.object.parent = GST_OBJECT(&mAudioBin);
 
 	EXPECT_EQ(SendSyncStateChange(&other, GST_STATE_READY, GST_STATE_PAUSED), GST_BUS_PASS);
 	EXPECT_EQ(mSoc->configureAudioSinkCalls, 1);
@@ -579,6 +598,7 @@ TEST_F(InterfacePlayerBusCoverageTests, SyncHandler_StateChangeWithGstLogging_Co
 TEST_F(InterfacePlayerBusCoverageTests, SyncHandler_VideoSinkPausedFromReadyRialto_DiscoversSinkAndSetsRectangle)
 {
 	CreatePipelineForBus();
+	ActivateStreamsForSync();
 	mPlayerContext->usingRialtoSink = true;
 	mInterfaceGstPlayer->m_gstConfigParam->enableRectPropertyCfg = true;
 
@@ -589,6 +609,7 @@ TEST_F(InterfacePlayerBusCoverageTests, SyncHandler_VideoSinkPausedFromReadyRial
 TEST_F(InterfacePlayerBusCoverageTests, SyncHandler_VideoSinkPausedFromReadyWesteros_DiscoversSinkAndSetsZoom)
 {
 	CreatePipelineForBus();
+	ActivateStreamsForSync();
 	mPlayerContext->usingRialtoSink = false;
 	mPlayerContext->using_westerossink = true;
 	mInterfaceGstPlayer->m_gstConfigParam->enableRectPropertyCfg = false;
@@ -600,6 +621,7 @@ TEST_F(InterfacePlayerBusCoverageTests, SyncHandler_VideoSinkPausedFromReadyWest
 TEST_F(InterfacePlayerBusCoverageTests, SyncHandler_VideoSinkPausedFromReadyDefault_DiscoversSinkAndSetsRectangle)
 {
 	CreatePipelineForBus();
+	ActivateStreamsForSync();
 	mPlayerContext->usingRialtoSink = false;
 	mPlayerContext->using_westerossink = false;
 	mInterfaceGstPlayer->m_gstConfigParam->enableRectPropertyCfg = false;
@@ -611,7 +633,9 @@ TEST_F(InterfacePlayerBusCoverageTests, SyncHandler_VideoSinkPausedFromReadyDefa
 TEST_F(InterfacePlayerBusCoverageTests, SyncHandler_RialtoMseAudioSinkPausedFromReady_SkipsConfigureAudioSink)
 {
 	CreatePipelineForBus();
+	ActivateStreamsForSync();
 	GstElement audio = {.object = {.name = (gchar *)"rialtomseaudiosink"}};
+	audio.object.parent = GST_OBJECT(&mAudioBin);
 
 	EXPECT_EQ(SendSyncStateChange(&audio, GST_STATE_READY, GST_STATE_PAUSED), GST_BUS_PASS);
 	EXPECT_EQ(mSoc->configureAudioSinkCalls, 0);
@@ -620,6 +644,7 @@ TEST_F(InterfacePlayerBusCoverageTests, SyncHandler_RialtoMseAudioSinkPausedFrom
 TEST_F(InterfacePlayerBusCoverageTests, SyncHandler_AudioSinkPausedFromReadyConfigured_ConfiguresAudioSink)
 {
 	CreatePipelineForBus();
+	ActivateStreamsForSync();
 	mSoc->configureAudioSinkResult = true;
 
 	EXPECT_EQ(SendSyncStateChange(&mAudioSink, GST_STATE_READY, GST_STATE_PAUSED), GST_BUS_PASS);
@@ -629,6 +654,7 @@ TEST_F(InterfacePlayerBusCoverageTests, SyncHandler_AudioSinkPausedFromReadyConf
 TEST_F(InterfacePlayerBusCoverageTests, SyncHandler_VideoDecoderNullToReady_DiscoversDecoderAndConnectsFirstFrame)
 {
 	CreatePipelineForBus();
+	ActivateStreamsForSync();
 
 	EXPECT_EQ(SendSyncStateChange(&mVideoDec, GST_STATE_NULL, GST_STATE_READY), GST_BUS_PASS);
 	EXPECT_EQ(mSoc->discoverDecoderCalls, 1);
@@ -639,6 +665,7 @@ TEST_F(InterfacePlayerBusCoverageTests, SyncHandler_VideoDecoderNullToReady_Disc
 TEST_F(InterfacePlayerBusCoverageTests, SyncHandler_AudioDecoderNullToReadyWithAc4Track_ConnectsFirstAudioFrameAndSetsTrack)
 {
 	CreatePipelineForBus();
+	ActivateStreamsForSync();
 	mSoc->hasFirstAudioCb = true;
 	mPlayerContext->stream[eGST_MEDIATYPE_AUDIO].trackId = 3;
 
@@ -651,12 +678,101 @@ TEST_F(InterfacePlayerBusCoverageTests, SyncHandler_AudioDecoderNullToReadyWithA
 TEST_F(InterfacePlayerBusCoverageTests, SyncHandler_AudioDecoderNullToReadyNoFirstFrameCbNoTrack_SkipsSignalAndAc4)
 {
 	CreatePipelineForBus();
+	ActivateStreamsForSync();
 	mSoc->hasFirstAudioCb = false;
 	mPlayerContext->stream[eGST_MEDIATYPE_AUDIO].trackId = -1;
 
 	EXPECT_EQ(SendSyncStateChange(&mAudioDec, GST_STATE_NULL, GST_STATE_READY), GST_BUS_PASS);
 	EXPECT_EQ(mSignalHandlers.count("first-audio-frame-callback"), 0u);
 	EXPECT_EQ(mSoc->ac4Calls, 0);
+}
+
+TEST_F(InterfacePlayerBusCoverageTests, SyncHandler_RejectsLateHandlesFromReplacedStreams)
+{
+	CreatePipelineForBus();
+	ActivateStreamsForSync();
+	GstElement videoReplacement = {}, audioReplacement = {};
+	mInterfaceGstPlayer->TearDownStream(eGST_MEDIATYPE_VIDEO);
+	mInterfaceGstPlayer->TearDownStream(eGST_MEDIATYPE_AUDIO);
+	mPlayerContext->stream[eGST_MEDIATYPE_VIDEO].sinkbin = &videoReplacement;
+	mPlayerContext->stream[eGST_MEDIATYPE_AUDIO].sinkbin = &audioReplacement;
+	mPlayerContext->stream[eGST_MEDIATYPE_VIDEO].format = GST_FORMAT_VIDEO_ES_H264;
+	mPlayerContext->stream[eGST_MEDIATYPE_AUDIO].format = GST_FORMAT_AUDIO_ES_AAC;
+
+	SendSyncStateChange(&mVideoSink, GST_STATE_READY, GST_STATE_PAUSED);
+	SendSyncStateChange(&mAudioSink, GST_STATE_READY, GST_STATE_PAUSED);
+	SendSyncStateChange(&mVideoDec, GST_STATE_NULL, GST_STATE_READY);
+	SendSyncStateChange(&mAudioDec, GST_STATE_NULL, GST_STATE_READY);
+	EXPECT_EQ(mPlayerContext->video_sink, nullptr);
+	EXPECT_EQ(mPlayerContext->audio_sink, nullptr);
+	EXPECT_EQ(mPlayerContext->video_dec, nullptr);
+	EXPECT_EQ(mPlayerContext->audio_dec, nullptr);
+	EXPECT_EQ(mSoc->configureAudioSinkCalls, 0);
+	EXPECT_EQ(mSoc->discoverDecoderCalls, 0);
+	EXPECT_EQ(mSoc->discoverSinkCalls, 0);
+	mPlayerContext->stream[eGST_MEDIATYPE_VIDEO].sinkbin = nullptr;
+	mPlayerContext->stream[eGST_MEDIATYPE_AUDIO].sinkbin = nullptr;
+}
+
+TEST_F(InterfacePlayerBusCoverageTests, SyncHandler_DetachmentDuringDiscoveryRejectsPublication)
+{
+	CreatePipelineForBus();
+	mSoc->configureAudioSinkResult = true;
+	struct Discovery
+	{
+		GstElement *element;
+		GstElement **handle;
+		GstMediaType type;
+		GstState oldState;
+		GstState newState;
+	};
+	const Discovery discoveries[] = {
+		{&mVideoSink, &mPlayerContext->video_sink, eGST_MEDIATYPE_VIDEO, GST_STATE_READY, GST_STATE_PAUSED},
+		{&mVideoDec, &mPlayerContext->video_dec, eGST_MEDIATYPE_VIDEO, GST_STATE_NULL, GST_STATE_READY},
+		{&mAudioDec, &mPlayerContext->audio_dec, eGST_MEDIATYPE_AUDIO, GST_STATE_NULL, GST_STATE_READY},
+		{&mAudioSink, &mPlayerContext->audio_sink, eGST_MEDIATYPE_AUDIO, GST_STATE_READY, GST_STATE_PAUSED}
+	};
+	for (const auto &discovery : discoveries)
+	{
+		ActivateStreamsForSync();
+		GstElement replacement = {};
+		EXPECT_CALL(*g_mockGStreamer, gst_object_ref(_)).WillRepeatedly(::testing::ReturnArg<0>());
+		EXPECT_CALL(*g_mockGStreamer, gst_object_ref(discovery.element))
+			.WillOnce([&](gpointer object) {
+				auto &stream = mPlayerContext->stream[discovery.type];
+				const int lockResult = pthread_mutex_trylock(&stream.sourceLock);
+				EXPECT_EQ(lockResult, 0);
+				if (lockResult != 0)
+					return object;
+				pthread_mutex_unlock(&stream.sourceLock);
+				mInterfaceGstPlayer->TearDownStream(discovery.type);
+				stream.sinkbin = &replacement;
+				stream.format = discovery.type == eGST_MEDIATYPE_VIDEO ? GST_FORMAT_VIDEO_ES_H264 : GST_FORMAT_AUDIO_ES_AAC;
+				return object;
+			})
+			.WillRepeatedly(::testing::ReturnArg<0>());
+		SendSyncStateChange(discovery.element, discovery.oldState, discovery.newState);
+		EXPECT_EQ(*discovery.handle, nullptr);
+		mPlayerContext->stream[discovery.type].sinkbin = nullptr;
+		::testing::Mock::VerifyAndClearExpectations(g_mockGStreamer);
+	}
+	EXPECT_EQ(mSoc->discoverSinkCalls, 0);
+	EXPECT_EQ(mSoc->discoverDecoderCalls, 0);
+}
+
+TEST_F(InterfacePlayerBusCoverageTests, SyncHandler_AudioInVideoBinPublishesHandle)
+{
+	CreatePipelineForBus();
+	ActivateStreamsForSync();
+	mPlayerContext->stream[eGST_MEDIATYPE_AUDIO].sinkbin = nullptr;
+	mAudioSink.object.parent = GST_OBJECT(&mVideoBin);
+	mSoc->configureAudioSinkResult = true;
+	SendSyncStateChange(&mAudioSink, GST_STATE_READY, GST_STATE_PAUSED);
+	EXPECT_EQ(mPlayerContext->audio_sink, &mAudioSink);
+	mInterfaceGstPlayer->TearDownStream(eGST_MEDIATYPE_VIDEO);
+	EXPECT_EQ(mPlayerContext->audio_sink, nullptr);
+	SendSyncStateChange(&mAudioSink, GST_STATE_READY, GST_STATE_PAUSED);
+	EXPECT_EQ(mPlayerContext->audio_sink, nullptr);
 }
 
 TEST_F(InterfacePlayerBusCoverageTests, SyncHandler_RtkAudioSinkNullToReadyWithoutFirstFrameCb_ConnectsFirstAudioFrame)
