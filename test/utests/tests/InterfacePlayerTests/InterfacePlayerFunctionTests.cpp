@@ -28,6 +28,7 @@
 #include "MockGstUtils.h"
 #include <gst/gstplugin.h>
 #include <gst/gstpluginfeature.h>
+#include <memory>
 #include <thread>
 
 
@@ -2909,6 +2910,27 @@ TEST_F(InterfacePlayerTests, TriggerEvent_CallbackExists)
 	mInterfaceGstPlayer->TriggerEvent(event);
 
 	EXPECT_TRUE(callbackInvoked);
+}
+
+TEST_F(InterfacePlayerTests, TriggerEvent_CallbackMayReenterRegistration)
+{
+	int callbackCount = 0;
+	auto owned = std::make_shared<int>(0);
+	std::weak_ptr<int> lifetime = owned;
+
+	mInterfaceGstPlayer->callbackMap[InterfaceCB::idleCb] = [&, owned]() {
+		auto weak = lifetime;
+		++callbackCount;
+		mInterfaceGstPlayer->callbackMap[InterfaceCB::idleCb] = nullptr;
+		EXPECT_FALSE(weak.expired());
+	};
+	owned.reset();
+
+	mInterfaceGstPlayer->TriggerEvent(InterfaceCB::idleCb);
+
+	EXPECT_EQ(callbackCount, 1);
+	EXPECT_FALSE(mInterfaceGstPlayer->callbackMap[InterfaceCB::idleCb]);
+	EXPECT_TRUE(lifetime.expired());
 }
 
 TEST_F(InterfacePlayerTests, TriggerEvent_CallbackDoesNotExist)

@@ -655,7 +655,12 @@ class InterfacePlayerRDK
         	/**
         	 * @brief Triggers an event.
         	 *
-        	 * This function triggers the specified event with the given data.
+        	 * The callback runs synchronously on the thread that calls this method
+        	 * (GLib bus/timer, GStreamer streaming, or player idle thread). The
+        	 * player-interface implementation does not hold a lock while the
+        	 * callback runs, and callbacks may re-enter player-interface APIs.
+        	 * The AAMP callback owner must unregister its callbacks before
+        	 * destroying the associated AAMP/player object.
         	 *
         	 * @param[in] event The event to trigger.
         	 * @param[in] data The data associated with the event.
@@ -663,6 +668,9 @@ class InterfacePlayerRDK
         	void TriggerEvent(InterfaceCB event, int data);
         	/**
         	 * @brief Triggers an event.
+        	 *
+        	 * See the overload accepting event data for the callback thread and
+        	 * reentrancy contract.
         	 * @param[in] event The event to trigger.
         	 */
         	void TriggerEvent(InterfaceCB event);
