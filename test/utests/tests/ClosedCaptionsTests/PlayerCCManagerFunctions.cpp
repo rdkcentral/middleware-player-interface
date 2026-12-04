@@ -44,7 +44,10 @@
 #include <vector>
 #include <chrono>
 #include <stdio.h>
+#include <vector>
+#define private public
 #include "PlayerCCManager.h"
+#undef private
 
 /**
  * @brief Test helper class exposing protected PlayerCCManagerBase methods
@@ -315,6 +318,29 @@ TEST(PlayerCCManagerEnhanced, InvalidateHandleIfExists_NoInstance_DoesNotCreateI
     PlayerCCManager::InvalidateHandleIfExists(nullptr);
 
     EXPECT_FALSE(PlayerCCManager::HasInstance());
+}
+
+/**
+ * @brief CC manager that records the handles passed to InvalidateHandle()
+ */
+class RecordingInvalidateCCManager : public TestPlayerCCManager {
+public:
+    std::vector<void *> invalidatedHandles;
+    void InvalidateHandle(void *handle) override { invalidatedHandles.push_back(handle); }
+};
+
+TEST(PlayerCCManagerEnhanced, InvalidateHandleIfExists_ForwardsNonNullHandleOnce) {
+    PlayerCCManager::DestroyInstance();
+    RecordingInvalidateCCManager* recorder = new RecordingInvalidateCCManager();
+    PlayerCCManager::mInstance = recorder;
+    int handle = 0;
+
+    PlayerCCManager::InvalidateHandleIfExists(&handle);
+    PlayerCCManager::InvalidateHandleIfExists(nullptr);
+
+    ASSERT_EQ(recorder->invalidatedHandles.size(), 1u);
+    EXPECT_EQ(recorder->invalidatedHandles[0], &handle);
+    PlayerCCManager::DestroyInstance();
 }
 
 TEST(PlayerCCManagerEnhanced, InvalidateHandleIfExists_WithInstance_KeepsInstance) {
