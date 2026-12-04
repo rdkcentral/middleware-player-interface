@@ -75,7 +75,20 @@ classDef VL stroke:#808080,fill:#F2F2F2,stroke-width:2px;
 
 `middleware-player-interface` is designed around the principle of separating the GStreamer pipeline control plane from the platform-specific and external integration concerns. The core library (`libplayergstinterface`) owns the GStreamer pipeline state machine and multi-track data flow, while the externals library (`libplayerfbinterface`) abstracts all out-of-process integrations. Both libraries are loaded as shared objects and linked by the consumer player engine at runtime. The design uses a private implementation object (`InterfacePlayerPriv` / `GstPlayerPriv`) to keep GStreamer internal state hidden from the public header, allowing the library's ABI to remain stable as internal state grows.
 
-Pipeline configuration is driven by a `Configs` structure populated at tune time. Format selection for each track (video, audio, subtitle) is expressed as `GstStreamOutputFormat` enumerations, and the `ConfigurePipeline` method selects and connects the appropriate GStreamer elements accordingly. Bus messages from the pipeline are processed via registered `BusMessageCallback` and converted into typed `BusEventData` before being dispatched to the player engine. GStreamer callbacks registered with the bus and pipeline elements are guarded by `GstHandlerControl` scope-helpers (via the `HANDLER_CONTROL_HELPER` macro on the `aSyncControl`, `syncControl`, and `callbackControl` gates) to prevent execution after pipeline teardown. First-frame and EOS notifications are instead dispatched through `PlayerScheduler`, and progress notification runs on a GLib timeout; those paths do not acquire a `GstHandlerControl` scope.
+Pipeline configuration is driven by a `Configs` structure populated at tune time. Format selection for each track (video, audio, subtitle) is expressed as `GstStreamOutputFormat` enumerations, and the `ConfigurePipeline` method selects and connects the appropriate GStreamer elements accordingly. Bus messages from the pipeline are processed via registered `BusMessageCallback` and converted into typed `BusEventData` before being dispatched to the player engine. GStreamer callbacks registered with the bus and pipeline elements are guarded by `GstHandlerControl` scope-helpers (via the `HANDLER_CONTROL_HELPER` macro on the `aSyncControl`, `syncControl`, and `callbackControl` gates) to prevent execution after pipeline teardown. First-frame and EOS notifications are dispatched through GLib idle callbacks, and progress notification runs on a GLib timeout; those paths do not acquire a `GstHandlerControl` scope.
+
+### AAMP callback contract
+
+`TriggerEvent` invokes the registered AAMP callback synchronously on the thread that
+reaches it. Depending on the event, this is a GLib bus/timer thread, a GStreamer
+streaming thread, or a player idle thread; there is no dedicated callback thread.
+Callbacks may re-enter middleware-player-interface APIs, and the callback
+snapshot is taken before user code runs without acquiring a registration lock. AAMP must unregister its
+callbacks before destroying the associated player object and must not assume that
+callbacks are serialized with its own control thread. Callback registration and
+unregistration are part of the player lifecycle and must not occur concurrently
+with callback dispatch; direct concurrent access to the public callback maps is
+not supported.
 
 The northbound interface toward the player engine consists entirely of C++ method calls on `InterfacePlayerRDK` and registered `std::function` callbacks. No inter-process communication is involved for the core pipeline path. The southbound interface toward the platform involves GStreamer element properties (for Westeros sink, Rialto sink, video rectangle), the `SocInterface` virtual dispatch for capability queries, and OpenCDM session APIs for DRM operations.
 
