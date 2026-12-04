@@ -12,6 +12,7 @@ pkg_check_modules(GSTREAMERBASE REQUIRED gstreamer-base-1.0)
 
 # --- Includes ---
 include_directories(${PLAYER_ROOT})
+include_directories(${PLAYER_ROOT}/closedcaptions)
 include_directories(${PLAYER_ROOT}/playerLogManager)
 include_directories(${PLAYER_ROOT}/subtec/subtecparser)
 include_directories(${PLAYER_ROOT}/subtec/libsubtec)

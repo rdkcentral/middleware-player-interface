@@ -26,6 +26,7 @@
 #include "MockGLib.h"
 #include "MockGstHandlerControl.h"
 #include "MockGstUtils.h"
+#include "FakePlayerCCManager.h"
 #include <gst/gstplugin.h>
 #include <gst/gstpluginfeature.h>
 #include <thread>
@@ -451,6 +452,15 @@ TEST_F(InterfacePlayerTests, TearDownStreamTest_misc)
 	mInterfaceGstPlayer->TearDownStream(eGST_MEDIATYPE_SUBTITLE);
 	EXPECT_EQ(stream->codecInfo.mCodecFormat, GST_FORMAT_INVALID);
 	EXPECT_FALSE(stream->codecInfo.mIsEncrypted);
+}
+
+TEST_F(InterfacePlayerTests, TearDownStream_InvalidatesCCHandle)
+{
+	FakePlayerCCManager::ResetInvalidateHandleCount();
+
+	mInterfaceGstPlayer->TearDownStream(eGST_MEDIATYPE_SUBTITLE);
+
+	EXPECT_EQ(FakePlayerCCManager::GetInvalidateHandleCount(), 1);
 }
 
 TEST_F(InterfacePlayerTests, GstStopTestTrue)
