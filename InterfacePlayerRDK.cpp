@@ -4478,10 +4478,15 @@ void InterfacePlayerRDK::NotifyFirstFrame(int mediaType)
 
 void InterfacePlayerRDK::TriggerEvent(InterfaceCB event)
 {
+	std::function<void()> callback;
 	auto it = callbackMap.find(event);
 	if (it != callbackMap.end())
 	{
-		it->second();
+		callback = it->second;
+	}
+	if (callback)
+	{
+		callback();
 	}
 	else
 	{
@@ -4490,10 +4495,15 @@ void InterfacePlayerRDK::TriggerEvent(InterfaceCB event)
 }
 void InterfacePlayerRDK::TriggerEvent(InterfaceCB event, int data)
 {
+	std::function<void(int)> callback;
 	auto it = setupStreamCallbackMap.find(event);
 	if (it != setupStreamCallbackMap.end())
 	{
-		it->second(data);
+		callback = it->second;
+	}
+	if (callback)
+	{
+		callback(data);
 	}
 	else
 	{
