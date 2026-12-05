@@ -3,8 +3,18 @@ name: L1 tests
 on:
   pull_request:
     branches: [ develop , main , feature/dev_sprint_pli ]
-    paths: ['**/*.c', '**/*.cpp', '**/*.cc', '**/*.cxx', '**/*.h', '**/*.hpp', '**/*.sh']
+    paths: ['**/*.c', '**/*.cpp', '**/*.cc', '**/*.cxx', '**/*.h', '**/*.hpp', '**/*.sh', '.github/workflows/L1-tests.yml', 'scripts/coverage/**']
+  # Runs on the target branches too, so PRs have a baseline coverage to compare against
+  push:
+    branches: [ develop , main ]
+    paths: ['**/*.c', '**/*.cpp', '**/*.cc', '**/*.cxx', '**/*.h', '**/*.hpp', '**/*.sh', '.github/workflows/L1-tests.yml', 'scripts/coverage/**']
   workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+  checks: write
+  pull-requests: write
 
 jobs:
   execute-unit-tests-on-pr:
@@ -44,7 +54,40 @@ jobs:
         with:
           name: CombinedCoverage-report
           path: test/utests/build/CombinedCoverage/
-          if-no-files-found: warn
+          if-no-files-found: error
+
+      - name: Upload coverage statistics
+        if: ${{ !env.ACT }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage_report_stats
+          path: test/utests/build/coverage_statistics.txt
+          if-no-files-found: error
+
+      # Coverage of the PR target branch, from its latest successful L1 run
+      - name: Download base branch coverage statistics
+        if: ${{ !env.ACT && github.event_name == 'pull_request' }}
+        continue-on-error: true
+        uses: dawidd6/action-download-artifact@v6
+        with:
+          workflow: L1-tests.yml
+          workflow_conclusion: success
+          branch: ${{ github.base_ref }}
+          event: push
+          name: coverage_report_stats
+          path: base_coverage
+
+      - name: Compare coverage with base branch
+        if: ${{ !env.ACT && github.event_name == 'pull_request' }}
+        run: python3 scripts/coverage/process_coverage_stats.py base_coverage/coverage_statistics.txt test/utests/build/coverage_statistics.txt coverage_comment.txt
+
+      - name: Post coverage comment on the PR
+        if: ${{ !env.ACT && github.event_name == 'pull_request' }}
+        continue-on-error: true
+        uses: peter-evans/create-or-update-comment@v4
+        with:
+          issue-number: ${{ github.event.pull_request.number }}
+          body-path: coverage_comment.txt
 
       # Show failure
       - name: Show failure details (if any)
