@@ -3977,6 +3977,8 @@ static GstState validateStateWithMsTimeout( InterfacePlayerRDK *pInterfacePlayer
 	float timeout = 100.0;
 	InterfacePlayerPriv* privatePlayer = pInterfacePlayerRDK->GetPrivatePlayer();
 	gint gstGetStateCnt = GST_ELEMENT_GET_STATE_RETRY_CNT_MAX;
+	const auto deadline = std::chrono::steady_clock::now() +
+		std::chrono::milliseconds(static_cast<long>((GST_ELEMENT_GET_STATE_RETRY_CNT_MAX + 1) * (timeout + msTimeOut)));
 
 	do
 	{
@@ -3992,8 +3994,12 @@ static GstState validateStateWithMsTimeout( InterfacePlayerRDK *pInterfacePlayer
 		}
 		if (GST_STATE_CHANGE_ASYNC != rc)
 		{
-			/* gst_element_get_state returned without waiting; avoid polling in a tight loop */
-			g_usleep (msTimeOut * 1000);
+			/* Avoid polling in a tight loop, without exceeding the total wait budget */
+			auto remaining = std::chrono::duration_cast<std::chrono::microseconds>(deadline - std::chrono::steady_clock::now());
+			if (remaining.count() > 0)
+			{
+				g_usleep (static_cast<gulong>(std::min<long long>(remaining.count(), static_cast<long long>(msTimeOut) * 1000)));
+			}
 		}
 	}
 	while ((gst_current != stateToValidate) && (gstGetStateCnt-- != 0));
