@@ -1,0 +1,118 @@
+/*
+ * If not stated otherwise in this file or this component's license file the
+ * following copyright and licenses apply:
+ *
+ * Copyright 2026 RDK Management
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+/**
+ * @file DrmCoverageTests.cpp
+ * @brief L1 tests for DrmHelper/DrmSession base defaults and AesDec callback registration.
+ */
+
+#include <gtest/gtest.h>
+#include <memory>
+#include "DrmHelper.h"
+#include "DrmSession.h"
+#include "aes/Aes.h"
+#include "VanillaDrmHelper.h"
+#include "VerimatrixHelper.h"
+
+namespace
+{
+class MinimalDrmHelper : public DrmHelper
+{
+public:
+	explicit MinimalDrmHelper(const DrmInfo &info) : DrmHelper(info) {}
+	const std::string &ocdmSystemId() const override { return mId; }
+	void createInitData(std::vector<uint8_t> &) const override {}
+	bool parsePssh(const uint8_t *, uint32_t) override { return false; }
+	bool isClearDecrypt() const override { return false; }
+	void getKey(std::vector<uint8_t> &) const override {}
+	void generateLicenseRequest(const ChallengeInfo &, LicenseRequest &) const override {}
+
+private:
+	std::string mId{"minimal"};
+};
+
+class MinimalDrmSession : public DrmSession
+{
+public:
+	MinimalDrmSession() : DrmSession("org.test.minimal") {}
+	void generateDRMSession(const uint8_t *, uint32_t, std::string &) override {}
+	DrmData *generateKeyRequest(string &, uint32_t) override { return nullptr; }
+	int processDRMKey(DrmData *, uint32_t) override { return -1; }
+	KeyState getState() override { return KEY_INIT; }
+	void clearDecryptContext() override {}
+};
+} // namespace
+
+TEST(DrmCoverageTests, DrmHelperBaseDefaults)
+{
+	DrmInfo info;
+	info.systemUUID = "uuid-1";
+	info.bDecryptClearSamplesRequired = true;
+	std::unique_ptr<DrmHelper> helper(new MinimalDrmHelper(info));
+	EXPECT_EQ(0, helper->getDrmCodecType());
+	EXPECT_EQ("uuid-1", helper->getUuid());
+	EXPECT_TRUE(helper->isDecryptClearSamplesRequired());
+	helper->cancelDrmSession();
+	EXPECT_FALSE(helper->canCancelDrmSession());
+	EXPECT_TRUE(helper->friendlyName().empty());
+	helper->setOutputProtectionFlag(true);
+}
+
+TEST(DrmCoverageTests, DrmSessionBaseDefaults)
+{
+	std::unique_ptr<DrmSession> session(new MinimalDrmSession());
+	EXPECT_TRUE(session->getUsableKeys().empty());
+	EXPECT_EQ(-1, session->getMediaKeySessionId());
+	session->setKeyId({1, 2, 3});
+	session->setOutputProtection(true);
+	session->setSecManagerSession(session->getSecManagerSession());
+	EXPECT_EQ("org.test.minimal", session->getKeySystem());
+	EXPECT_EQ(-1, session->decrypt(static_cast<GstBuffer *>(nullptr), nullptr, nullptr, 0, nullptr, nullptr));
+	uint8_t *opaque = nullptr;
+	EXPECT_EQ(-1, session->decrypt(static_cast<const uint8_t *>(nullptr), 0, nullptr, 0, &opaque));
+}
+
+TEST(DrmCoverageTests, DrmSessionAcquireReleaseAndDestroy)
+{
+	std::unique_ptr<DrmSession> session(new MinimalDrmSession());
+	EXPECT_TRUE(session->AcquireForUse());
+	session->ReleaseAfterUse();
+	session->PrepareForDestruction(10);
+	EXPECT_FALSE(session->AcquireForUse());
+}
+
+TEST(DrmCoverageTests, AesDecRegisterCallbacks)
+{
+	std::shared_ptr<AesDec> aes = AesDec::GetInstance();
+	ASSERT_NE(nullptr, aes);
+	aes->RegisterNotifyDrmErrorCb(AesDec::NotifyCallback{});
+	aes->RegisterTerminateCurlInstanceCb(AesDec::TerminateCurlInstanceCallback{});
+	aes->RegisterProfileUpdateCb(AesDec::ProfileUpdateCallback{});
+	aes->RegisterGetAccessKeyCb(AesDec::GetAccessKeyCallback{});
+	aes->RegisterGetCurlInitCb(AesDec::GetCurlInitCallback{});
+}
+
+TEST(DrmCoverageTests, VanillaDrmHelperDefaults)
+{
+	VanillaDrmHelper helper;
+	std::vector<uint8_t> data;
+	helper.createInitData(data);
+	static_cast<void>(helper.isClearDecrypt());
+	helper.getKey(data);
+}
