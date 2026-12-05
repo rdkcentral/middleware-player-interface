@@ -622,3 +622,22 @@ TEST(PlayerExternalsIntegration, FakeFullLifecycle)
     std::cout << "  FakePlayerExternalsInterface full lifecycle completed" << std::endl;
     std::cout << "[PlayerExternalsIntegration.FakeFullLifecycle] - PASS" << std::endl;
 }
+
+/**
+ * @brief Power-event and fake-tune callback accessors on the fake and the real interface.
+ */
+TEST_F(FakeExternalsInterfaceTest, PowerEventAndFakeTuneCallback)
+{
+    FakePlayerExternalsInterface fake;
+    fake.SetPowerEvent(true);
+    EXPECT_FALSE(fake.GetPowerEvent());
+    fake.SetDoFakeTuneCallBack([]() {});
+    EXPECT_EQ(nullptr, fake.GetDoFakeTuneCallBack());
+
+    auto inst = PlayerExternalsInterface::GetPlayerExternalsInterfaceInstance();
+    ASSERT_NE(nullptr, inst);
+    inst->SetPowerEvent(true);
+    static_cast<void>(inst->GetPowerEvent());
+    inst->SetDoFakeTuneCallBack([]() {});
+    static_cast<void>(inst->IsDevicePropertiesPresent());
+}

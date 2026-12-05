@@ -29,6 +29,11 @@
 #include "aes/Aes.h"
 #include "VanillaDrmHelper.h"
 #include "VerimatrixHelper.h"
+#include "ClearKeyHelper.h"
+#include "PlayReadyHelper.h"
+#include "WidevineDrmHelper.h"
+#include "DrmCallbacks.h"
+#include "DrmMemorySystem.h"
 
 namespace
 {
@@ -56,6 +61,19 @@ public:
 	int processDRMKey(DrmData *, uint32_t) override { return -1; }
 	KeyState getState() override { return KEY_INIT; }
 	void clearDecryptContext() override {}
+};
+class MinimalDrmCallbacks : public DrmCallbacks
+{
+public:
+	void Individualization(const std::string &) override {}
+	void LicenseRenewal(DrmHelperPtr, void *) override {}
+};
+
+class MinimalMemorySystem : public DRMMemorySystem
+{
+public:
+	bool encode(const uint8_t *, uint32_t, std::vector<uint8_t> &) override { return false; }
+	bool decode(const uint8_t *, uint32_t, uint8_t *, uint32_t) override { return false; }
 };
 } // namespace
 
@@ -116,3 +134,39 @@ TEST(DrmCoverageTests, VanillaDrmHelperDefaults)
 	static_cast<void>(helper.isClearDecrypt());
 	helper.getKey(data);
 }
+
+TEST(DrmCoverageTests, VerimatrixHelperFactory)
+{
+	VerimatrixHelperFactory verimatrixFactory;
+	const DrmHelperFactory &factory = verimatrixFactory;
+	DrmInfo info;
+	info.mediaFormat = eMEDIAFORMAT_DASH;
+	EXPECT_FALSE(factory.isDRM(info));
+	EXPECT_EQ(nullptr, factory.createHelper(info));
+	std::vector<std::string> ids;
+	factory.appendSystemId(ids);
+	ASSERT_EQ(1u, ids.size());
+	info.systemUUID = ids[0];
+	EXPECT_TRUE(factory.isDRM(info));
+	EXPECT_NE(nullptr, factory.createHelper(info));
+}
+
+TEST(DrmCoverageTests, HelpersDestroyedAsCompleteObjects)
+{
+	DrmInfo info;
+	EXPECT_NE(nullptr, std::make_shared<ClearKeyHelper>(info));
+	EXPECT_NE(nullptr, std::make_shared<PlayReadyHelper>(info));
+	EXPECT_NE(nullptr, std::make_shared<WidevineDrmHelper>(info));
+	EXPECT_NE(nullptr, std::make_shared<VerimatrixHelper>(info));
+}
+
+TEST(DrmCoverageTests, DrmCallbacksAndMemorySystemDefaults)
+{
+	std::unique_ptr<DrmCallbacks> callbacks(new MinimalDrmCallbacks());
+	callbacks->DrmSessionError(nullptr, "error");
+	callbacks.reset();
+	std::unique_ptr<DRMMemorySystem> memory(new MinimalMemorySystem());
+	memory->terminateEarly();
+	memory.reset();
+}
+

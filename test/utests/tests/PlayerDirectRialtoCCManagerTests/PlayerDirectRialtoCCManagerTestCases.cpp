@@ -53,6 +53,8 @@ public:
 	using PlayerDirectRialtoCCManager::StartRendering;
 	using PlayerDirectRialtoCCManager::StopRendering;
 	using PlayerDirectRialtoCCManager::ResetState;
+	using PlayerDirectRialtoCCManager::SetDigitalChannel;
+	using PlayerDirectRialtoCCManager::SetAnalogChannel;
 };
 
 class PlayerDirectRialtoCCManagerTest : public ::testing::Test
@@ -315,4 +317,55 @@ TEST_F(PlayerDirectRialtoCCManagerTest,
 	m_mgr.ResetState();
 
 	EXPECT_NO_FATAL_FAILURE(m_mgr.StartRendering());
+}
+/**
+ * @test GetIdRelease_TracksUsers
+ * @brief GetId returns increasing ids; Release accepts known ids and ignores unknown ones.
+ */
+TEST_F(PlayerDirectRialtoCCManagerTest, GetIdRelease_TracksUsers)
+{
+	int first = m_mgr.GetId();
+	int second = m_mgr.GetId();
+	EXPECT_NE(first, second);
+	m_mgr.Release(first);
+	m_mgr.Release(first);
+	m_mgr.Release(second);
+}
+
+/**
+ * @test InvalidateHandle_ClearsMatchingHandleOnly
+ * @brief After invalidating the active handle, StopRendering must not touch it.
+ */
+TEST_F(PlayerDirectRialtoCCManagerTest, InvalidateHandle_ClearsMatchingHandleOnly)
+{
+	InitWithDefaultTrack();
+	int other = 0;
+	m_mgr.InvalidateHandle(nullptr);
+	m_mgr.InvalidateHandle(&other);
+	m_mgr.InvalidateHandle(m_mock.get());
+	m_mgr.StopRendering();
+}
+
+/**
+ * @test Channels_AreNoOps
+ * @brief Digital/analog channel selection is not used by direct-Rialto CC and returns 0.
+ */
+TEST_F(PlayerDirectRialtoCCManagerTest, Channels_AreNoOps)
+{
+	EXPECT_EQ(0, m_mgr.SetDigitalChannel(1));
+	EXPECT_EQ(0, m_mgr.SetAnalogChannel(1));
+}
+
+/**
+ * @test DeleteThroughBasePointers
+ * @brief Manager and control interface are destroyed through their base classes.
+ */
+TEST_F(PlayerDirectRialtoCCManagerTest, DeleteThroughBasePointers)
+{
+	std::unique_ptr<PlayerCCManagerBase> mgr = std::make_unique<PlayerDirectRialtoCCManager>();
+	mgr.reset();
+	std::unique_ptr<IDirectRialtoCC> control = std::make_unique<StrictMock<MockIDirectRialtoCC>>();
+	control.reset();
+	PlayerDirectRialtoCCManager local;
+	static_cast<void>(local);
 }

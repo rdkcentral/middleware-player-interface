@@ -231,3 +231,4 @@ TEST_F(InfraCoverageTests, PlayerSchedulerDeleteThroughPointer)
 	scheduler.reset();
 	SUCCEED();
 }
+

@@ -42,6 +42,7 @@ include_directories(${LIBCJSON_INCLUDE_DIRS})
 set(TEST_SOURCES PlayerCCManagerTests.cpp
                 PlayerCCManagerFunctions.cpp
                 PlayerCCTrackInfoTests.cpp
+                PlayerCCManagerBaseCoverageTests.cpp
                 SubtecConnectorTests.cpp)
 
 set(FAKE_SOURCES ${PLAYER_ROOT}/test/utests/fakes/FakeSubtecConnecter.cpp)
