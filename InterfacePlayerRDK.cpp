@@ -3980,7 +3980,9 @@ static GstState validateStateWithMsTimeout( InterfacePlayerRDK *pInterfacePlayer
 
 	do
 	{
-		GstStateChangeReturn rc = gst_element_get_state(privatePlayer->gstPrivateContext->pipeline, &gst_current, &gst_pending, timeout * GST_MSECOND);
+		/* Block for the get_state timeout plus the retry interval, so the total wait budget is unchanged
+		 * but a completed state change is detected as soon as it happens. */
+		GstStateChangeReturn rc = gst_element_get_state(privatePlayer->gstPrivateContext->pipeline, &gst_current, &gst_pending, (timeout + msTimeOut) * GST_MSECOND);
 		if ((GST_STATE_CHANGE_SUCCESS == rc) && (gst_current == stateToValidate))
 		{
 			GST_WARNING(
