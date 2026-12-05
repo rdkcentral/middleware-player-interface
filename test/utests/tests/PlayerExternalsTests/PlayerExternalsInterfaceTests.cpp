@@ -641,3 +641,4 @@ TEST_F(FakeExternalsInterfaceTest, PowerEventAndFakeTuneCallback)
     inst->SetDoFakeTuneCallBack([]() {});
     static_cast<void>(inst->IsDevicePropertiesPresent());
 }
+

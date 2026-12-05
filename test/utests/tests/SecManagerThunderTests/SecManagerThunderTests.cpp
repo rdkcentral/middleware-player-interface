@@ -1346,3 +1346,15 @@ TEST_F(SecManagerThunderTests, DestroyInstanceThenGetInstanceReconstructs)
 	ASSERT_NE(inst, nullptr);
 	EXPECT_NE(dynamic_cast<SecManagerThunder *>(inst), nullptr);
 }
+
+/**
+ * @brief A plain SecManagerThunder can be constructed and destroyed as a complete object.
+ */
+TEST(SecManagerThunderCoverage, ConstructAndDestroy)
+{
+	{
+		SecManagerThunder sec;
+		static_cast<void>(sec);
+	}
+	SUCCEED();
+}
