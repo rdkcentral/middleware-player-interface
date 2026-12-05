@@ -1348,13 +1348,11 @@ TEST_F(SecManagerThunderTests, DestroyInstanceThenGetInstanceReconstructs)
 }
 
 /**
- * @brief A plain SecManagerThunder can be constructed and destroyed as a complete object.
+ * @brief A plain SecManagerThunder can be created and deleted.
  */
 TEST(SecManagerThunderCoverage, ConstructAndDestroy)
 {
-	{
-		SecManagerThunder sec;
-		static_cast<void>(sec);
-	}
+	std::unique_ptr<SecManagerThunder> sec(new SecManagerThunder());
+	sec.reset();
 	SUCCEED();
 }

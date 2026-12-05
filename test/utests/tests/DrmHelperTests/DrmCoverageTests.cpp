@@ -36,6 +36,7 @@
 #include "DrmMemorySystem.h"
 #include "HlsOcdmBridge.h"
 #include "ClearKeyDrmSession.h"
+#include "PlayerHlsDrmSessionInterfaceBase.h"
 
 namespace
 {
@@ -198,4 +199,11 @@ TEST(DrmCoverageTests, ClearKeySessionDeletedThroughBasePointer)
 	std::unique_ptr<DrmSession> session(new ClearKeySession());
 	session.reset();
 	SUCCEED();
+}
+
+TEST(DrmCoverageTests, HlsDrmSessionInterfaceBaseDefaults)
+{
+	std::unique_ptr<PlayerHlsDrmSessionInterfaceBase> base(new PlayerHlsDrmSessionInterfaceBase());
+	DrmInfo info;
+	EXPECT_FALSE(base->isDrmSupported(info));
 }
