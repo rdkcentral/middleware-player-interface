@@ -34,6 +34,8 @@
 #include "WidevineDrmHelper.h"
 #include "DrmCallbacks.h"
 #include "DrmMemorySystem.h"
+#include "HlsOcdmBridge.h"
+#include "ClearKeyDrmSession.h"
 
 namespace
 {
@@ -170,3 +172,30 @@ TEST(DrmCoverageTests, DrmCallbacksAndMemorySystemDefaults)
 	memory.reset();
 }
 
+
+TEST(DrmCoverageTests, HelpersDeletedThroughBasePointer)
+{
+	DrmInfo info;
+	std::unique_ptr<DrmHelper> helper(new ClearKeyHelper(info));
+	helper.reset(new PlayReadyHelper(info));
+	helper.reset(new WidevineDrmHelper(info));
+	helper.reset(new VerimatrixHelper(info));
+	helper.reset();
+	SUCCEED();
+}
+
+TEST(DrmCoverageTests, HlsOcdmBridgeSetDecryptInfoAndRelease)
+{
+	MinimalDrmSession session;
+	HlsOcdmBridge bridge(&session);
+	DrmInfo info;
+	EXPECT_EQ(eDRM_ERROR, bridge.SetDecryptInfo(&info, 0));
+	bridge.Release();
+}
+
+TEST(DrmCoverageTests, ClearKeySessionDeletedThroughBasePointer)
+{
+	std::unique_ptr<DrmSession> session(new ClearKeySession());
+	session.reset();
+	SUCCEED();
+}
