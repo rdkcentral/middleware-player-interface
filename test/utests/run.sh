@@ -185,7 +185,11 @@ if [ "$build_coverage" -eq "1" ]; then
     lcov --directory ${TEST_DIR} -b ${PLAYER_DIR} --capture --rc geninfo_unexecuted_blocks=1 ${LCOV_IGNORE} --output-file all.info
     lcov --remove all.info "*/test/*" "*/.libs/*" "/usr/*" ${LCOV_IGNORE} --output-file all.cleaned.info
     genhtml --demangle-cpp ${LCOV_IGNORE} -o CombinedCoverage all.cleaned.info
-    lcov --summary all.cleaned.info ${LCOV_IGNORE} > coverage_statistics.txt 2>&1
+    if ! lcov --summary all.cleaned.info ${LCOV_IGNORE} > coverage_statistics.txt 2>&1; then
+        cat coverage_statistics.txt
+        echo "ERROR: lcov --summary failed"
+        exit 1
+    fi
     cat coverage_statistics.txt
     if [ ! -d CombinedCoverage ]; then
         echo "ERROR: coverage report was not generated in $(pwd)/CombinedCoverage"
