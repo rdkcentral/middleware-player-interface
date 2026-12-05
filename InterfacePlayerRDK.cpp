@@ -3980,16 +3980,19 @@ static GstState validateStateWithMsTimeout( InterfacePlayerRDK *pInterfacePlayer
 
 	do
 	{
-		if ((GST_STATE_CHANGE_SUCCESS
-			 == gst_element_get_state(privatePlayer->gstPrivateContext->pipeline, &gst_current, &gst_pending, timeout * GST_MSECOND))
-			&& (gst_current == stateToValidate))
+		GstStateChangeReturn rc = gst_element_get_state(privatePlayer->gstPrivateContext->pipeline, &gst_current, &gst_pending, timeout * GST_MSECOND);
+		if ((GST_STATE_CHANGE_SUCCESS == rc) && (gst_current == stateToValidate))
 		{
 			GST_WARNING(
 						"validateStateWithMsTimeout - PIPELINE gst_element_get_state - SUCCESS : State = %d, Pending = %d",
 						gst_current, gst_pending);
 			return gst_current;
 		}
-		g_usleep (msTimeOut * 1000); // Let pipeline safely transition to required state
+		if (GST_STATE_CHANGE_ASYNC != rc)
+		{
+			/* gst_element_get_state returned without waiting; avoid polling in a tight loop */
+			g_usleep (msTimeOut * 1000);
+		}
 	}
 	while ((gst_current != stateToValidate) && (gstGetStateCnt-- != 0));
 
