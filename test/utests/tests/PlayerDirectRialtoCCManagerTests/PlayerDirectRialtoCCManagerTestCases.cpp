@@ -319,29 +319,47 @@ TEST_F(PlayerDirectRialtoCCManagerTest,
 	EXPECT_NO_FATAL_FAILURE(m_mgr.StartRendering());
 }
 /**
- * @test GetIdRelease_TracksUsers
- * @brief GetId returns increasing ids; Release accepts known ids and ignores unknown ones.
+ * @test GetIdRelease_ResetsOnlyAfterLastUser
+ * @brief Releasing one of two users (including a duplicate release) keeps the control;
+ *        releasing the last user resets state, which mutes CC once and drops the control.
  */
-TEST_F(PlayerDirectRialtoCCManagerTest, GetIdRelease_TracksUsers)
+TEST_F(PlayerDirectRialtoCCManagerTest, GetIdRelease_ResetsOnlyAfterLastUser)
 {
+	InitWithDefaultTrack();
 	int first = m_mgr.GetId();
 	int second = m_mgr.GetId();
 	EXPECT_NE(first, second);
+
 	m_mgr.Release(first);
 	m_mgr.Release(first);
+	::testing::Mock::VerifyAndClearExpectations(m_mock.get());
+
+	EXPECT_CALL(*m_mock, setCCMute(true)).Times(1).WillOnce(Return(true));
+	m_mgr.StopRendering();
+	::testing::Mock::VerifyAndClearExpectations(m_mock.get());
+
+	EXPECT_CALL(*m_mock, setCCMute(true)).Times(1).WillOnce(Return(true));
 	m_mgr.Release(second);
+	::testing::Mock::VerifyAndClearExpectations(m_mock.get());
+
+	m_mgr.StopRendering();
 }
 
 /**
  * @test InvalidateHandle_ClearsMatchingHandleOnly
- * @brief After invalidating the active handle, StopRendering must not touch it.
+ * @brief Null and unrelated handles leave the control in place; the matching handle clears it.
  */
 TEST_F(PlayerDirectRialtoCCManagerTest, InvalidateHandle_ClearsMatchingHandleOnly)
 {
 	InitWithDefaultTrack();
 	int other = 0;
+
 	m_mgr.InvalidateHandle(nullptr);
 	m_mgr.InvalidateHandle(&other);
+	EXPECT_CALL(*m_mock, setCCMute(true)).Times(1).WillOnce(Return(true));
+	m_mgr.StopRendering();
+	::testing::Mock::VerifyAndClearExpectations(m_mock.get());
+
 	m_mgr.InvalidateHandle(m_mock.get());
 	m_mgr.StopRendering();
 }

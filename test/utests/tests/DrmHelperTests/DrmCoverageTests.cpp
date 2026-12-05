@@ -22,6 +22,7 @@
  * @brief L1 tests for DrmHelper/DrmSession base defaults and AesDec callback registration.
  */
 
+#include <algorithm>
 #include <gtest/gtest.h>
 #include <memory>
 #include "DrmHelper.h"
@@ -37,6 +38,7 @@
 #include "HlsOcdmBridge.h"
 #include "ClearKeyDrmSession.h"
 #include "PlayerHlsDrmSessionInterfaceBase.h"
+#include "DrmConstants.h"
 
 namespace
 {
@@ -120,13 +122,43 @@ TEST(DrmCoverageTests, DrmSessionAcquireReleaseAndDestroy)
 
 TEST(DrmCoverageTests, AesDecRegisterCallbacks)
 {
-	std::shared_ptr<AesDec> aes = AesDec::GetInstance();
-	ASSERT_NE(nullptr, aes);
-	aes->RegisterNotifyDrmErrorCb(AesDec::NotifyCallback{});
-	aes->RegisterTerminateCurlInstanceCb(AesDec::TerminateCurlInstanceCallback{});
-	aes->RegisterProfileUpdateCb(AesDec::ProfileUpdateCallback{});
-	aes->RegisterGetAccessKeyCb(AesDec::GetAccessKeyCallback{});
-	aes->RegisterGetCurlInitCb(AesDec::GetCurlInitCallback{});
+	AesDec aes;
+	int drmFailure = 0;
+	int curlInstance = 0;
+	int bucketType = 0;
+	bool accessKeyCalled = false;
+	int initCurlInstance = 0;
+
+	aes.RegisterNotifyDrmErrorCb([&](int failure) { drmFailure = failure; });
+	aes.RegisterTerminateCurlInstanceCb([&](int instance) { curlInstance = instance; });
+	aes.RegisterProfileUpdateCb([&](bool, int bucket) { bucketType = bucket; });
+	aes.RegisterGetAccessKeyCb([&](std::string &, std::string &, int &, double &, unsigned int, bool &, int &, char **) { accessKeyCalled = true; });
+	aes.RegisterGetCurlInitCb([&](int &instance) { instance = 7; });
+
+	ASSERT_TRUE(aes.NotifyDrmErrorCb);
+	ASSERT_TRUE(aes.TerminateCurlInstanceCb);
+	ASSERT_TRUE(aes.ProfileUpdateDrmDecrypt);
+	ASSERT_TRUE(aes.GetAccessKeyCb);
+	ASSERT_TRUE(aes.GetCurlInitCb);
+
+	aes.NotifyDrmErrorCb(3);
+	aes.TerminateCurlInstanceCb(4);
+	aes.ProfileUpdateDrmDecrypt(true, 5);
+	std::string keyUri;
+	std::string effectiveUrl;
+	int httpError = 0;
+	double downloadTime = 0;
+	bool status = false;
+	int reason = 0;
+	char *ptr = nullptr;
+	aes.GetAccessKeyCb(keyUri, effectiveUrl, httpError, downloadTime, 0, status, reason, &ptr);
+	aes.GetCurlInitCb(initCurlInstance);
+
+	EXPECT_EQ(3, drmFailure);
+	EXPECT_EQ(4, curlInstance);
+	EXPECT_EQ(5, bucketType);
+	EXPECT_TRUE(accessKeyCalled);
+	EXPECT_EQ(7, initCurlInstance);
 }
 
 TEST(DrmCoverageTests, VanillaDrmHelperDefaults)
@@ -140,7 +172,9 @@ TEST(DrmCoverageTests, VanillaDrmHelperDefaults)
 
 TEST(DrmCoverageTests, VerimatrixHelperFactory)
 {
-	VerimatrixHelperFactory verimatrixFactory;
+	// The factory constructor registers itself with the process-wide DrmHelperEngine and
+	// never unregisters, so it must live for the whole test run.
+	static VerimatrixHelperFactory verimatrixFactory;
 	const DrmHelperFactory &factory = verimatrixFactory;
 	DrmInfo info;
 	info.mediaFormat = eMEDIAFORMAT_DASH;
@@ -149,9 +183,12 @@ TEST(DrmCoverageTests, VerimatrixHelperFactory)
 	std::vector<std::string> ids;
 	factory.appendSystemId(ids);
 	ASSERT_EQ(1u, ids.size());
+	EXPECT_EQ(VERIMATRIX_UUID, ids[0]);
 	info.systemUUID = ids[0];
 	EXPECT_TRUE(factory.isDRM(info));
-	EXPECT_NE(nullptr, factory.createHelper(info));
+	EXPECT_NE(nullptr, std::dynamic_pointer_cast<VerimatrixHelper>(factory.createHelper(info)));
+	info.mediaFormat = eMEDIAFORMAT_PROGRESSIVE;
+	EXPECT_FALSE(factory.isDRM(info));
 }
 
 TEST(DrmCoverageTests, HelpersDestroyedAsCompleteObjects)
