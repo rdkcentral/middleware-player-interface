@@ -277,9 +277,9 @@ public:
 	GstElement *subtitle_sink;                                /**< Subtitle sink used by pipeline. */
 	GstTaskPool *task_pool;                                   /**< Task pool in case RT priority is needed. */
 
-	int rate;                                                                                        /**< Current playback rate. */
+	std::atomic<int> rate;                                                                          /**< Current playback rate. */
 	GstVideoZoomMode zoom;                                                           /**< Video-zoom setting. */
-	bool videoMuted;                                                                         /**< Video mute status. */
+	std::atomic<bool> videoMuted;                                                                  /**< Video mute status. */
 	bool audioMuted;                                                                         /**< Audio mute status. */
 	std::mutex volumeMuteMutex;                                                      /**< Mutex to ensure setVolumeOrMuteUnMute is thread-safe. */
 	bool subtitleMuted;                                                                      /**< Subtitle mute status. */
@@ -288,7 +288,7 @@ public:
 	guint eosCallbackIdleTaskId;                                             /**< ID of idle handler created for notifying EOS event. */
 	std::atomic<bool> eosCallbackIdleTaskPending;            /**< Set if any eos callback is pending. */
 	bool firstFrameReceived;                                                         /**< Flag that denotes if first frame was notified. */
-	bool pendingPlayState;                                                           /**< Flag that denotes if set pipeline to PLAYING state is pending. */
+	std::atomic<bool> pendingPlayState;                                                    /**< Flag that denotes if set pipeline to PLAYING state is pending. */
 	bool decoderHandleNotified;                                                      /**< Flag that denotes if decoder handle was notified. */
 	guint firstFrameCallbackIdleTaskId;                                      /**< ID of idle handler created for notifying first frame event. */
 	GstEvent *protectionEvent[GST_TRACK_COUNT];                      /**< GstEvent holding the pssi data to be sent downstream. */
@@ -302,17 +302,17 @@ public:
 	bool pauseOnStartPlayback;                                                               /**< true if should start playback paused */
 	std::atomic<bool> eosSignalled;                                                  /**< Indicates if EOS has signaled */
 	gboolean buffering_enabled;                                                              /**< enable buffering based on multiqueue */
-	gboolean buffering_in_progress;                                                  /**< buffering is in progress */
+	std::atomic<gboolean> buffering_in_progress;                                        /**< buffering is in progress */
 	guint buffering_timeout_cnt;                                                     /**< make sure buffering_timeout doesn't get stuck */
-	GstState buffering_target_state;                                                 /**< the target state after buffering */
+	std::atomic<GstState> buffering_target_state;                                      /**< the target state after buffering */
 	gint64 lastKnownPTS;                                                                     /**< To store the PTS of last displayed video */
 	long long ptsUpdatedTimeMS;                                                              /**< Timestamp when PTS was last updated */
 	guint ptsCheckForEosOnUnderflowIdleTaskId;                               /**< ID of task to ensure video PTS is not moving before notifying EOS on underflow. */
-	int numberOfVideoBuffersSent;                                                    /**< Number of video buffers sent to pipeline */
+	std::atomic<int> numberOfVideoBuffersSent;                                         /**< Number of video buffers sent to pipeline */
 	gint64 segmentStart;                                                                     /**< segment start value; required when qtdemux is enabled or restamping is disabled; -1 to send a segment.start query to gstreamer */
 	GstQuery *positionQuery;                                                                 /**< pointer that holds a position query object */
-	bool paused;                                                                                     /**< if pipeline is deliberately put in PAUSED state due to user interaction */
-	GstState pipelineState;                                                                  /**< current state of pipeline */
+	std::atomic<bool> paused;                                                                       /**< if pipeline is deliberately put in PAUSED state due to user interaction */
+	std::atomic<GstState> pipelineState;                                                           /**< current state of pipeline */
 	GstTaskControlData firstVideoFrameDisplayedCallbackTask; /**< Task control data of the handler created for notifying state changed to Playing */
 	bool firstTuneWithWesterosSinkOff;                                               /**< track if first tune was done for Realtekce build */
 	long long decodeErrorMsgTimeMS;                                                  /**< Timestamp when decode error message last posted */
@@ -358,7 +358,7 @@ public:
 	bool mTeardownInProgress = false;
 
 	bool filterAudioDemuxBuffers; /**< flag to filter audio demux buffers */
-	double seekPosition;              /**< the position to seek the pipeline to in seconds */
+	std::atomic<double> seekPosition;              /**< the position to seek the pipeline to in seconds */
 	GstPlayerPriv();
 	~GstPlayerPriv();
 };
