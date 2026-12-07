@@ -683,7 +683,7 @@ void InterfacePlayerRDK::ConfigurePipeline(StreamCodecInfo&& codecInfo,
                             MW_LOG_MIL("InterfacePlayerRDK - ConfigurePipeline: reinforcing "
                                              "show-video-window=FALSE on %s (videoMuted=%d)",
                                               GST_ELEMENT_NAME(vidsink),
-                                              interfacePlayerPriv->gstPrivateContext->videoMuted);
+                                              interfacePlayerPriv->gstPrivateContext->videoMuted.load());
                             g_object_set(vidsink, "show-video-window", FALSE, NULL);
                         }
 		}
@@ -2926,7 +2926,7 @@ int InterfacePlayerRDK::SetupStream(int streamId,  void *playerInstance, std::st
                                     MW_LOG_MIL("InterfacePlayerRDK - %s: setting show-video-window=FALSE "
                                                  "at creation time (videoMuted=%d)",
                                                  GST_ELEMENT_NAME(vidsink),
-                                                 interfacePlayerPriv->gstPrivateContext->videoMuted);
+                                                 interfacePlayerPriv->gstPrivateContext->videoMuted.load());
                                     g_object_set(vidsink, "show-video-window", FALSE, NULL);
                                 }
 
@@ -3309,7 +3309,7 @@ long long InterfacePlayerRDK::GetPositionMilliseconds(void)
 		// The player should be (and probably soon will be) in the playing state so don't exit early.
 		GST_STATE_TARGET(interfacePlayerPriv->gstPrivateContext->pipeline) != GST_STATE_PLAYING)
 	{
-		MW_LOG_INFO("Pipeline is in %s state %s target state, paused=%d returning position as %lld", gst_element_state_get_name(interfacePlayerPriv->gstPrivateContext->pipelineState), gst_element_state_get_name(GST_STATE_TARGET(interfacePlayerPriv->gstPrivateContext->pipeline)), interfacePlayerPriv->gstPrivateContext->paused, rc);
+		MW_LOG_INFO("Pipeline is in %s state %s target state, paused=%d returning position as %lld", gst_element_state_get_name(interfacePlayerPriv->gstPrivateContext->pipelineState), gst_element_state_get_name(GST_STATE_TARGET(interfacePlayerPriv->gstPrivateContext->pipeline)), interfacePlayerPriv->gstPrivateContext->paused.load(), rc);
 		return rc;
 	}
 	gst_media_stream* video = &interfacePlayerPriv->gstPrivateContext->stream[eGST_MEDIATYPE_VIDEO];
@@ -5393,7 +5393,7 @@ static gboolean buffering_timeout(InterfacePlayerRDK *pInterfacePlayerRDK, std::
 			if (G_UNLIKELY(((mediaFormatRet != eGST_MEDIAFORMAT_DASH) && (mediaFormatRet != eGST_MEDIAFORMAT_PROGRESSIVE) && (mediaFormatRet != eGST_MEDIAFORMAT_HLS_MP4))
 						   && (privatePlayer->gstPrivateContext->buffering_timeout_cnt == 0) && (privatePlayer->gstPrivateContext->numberOfVideoBuffersSent > 0)))
 			{
-				MW_LOG_WARN("numberOfVideoBuffersSent %d frames %i", privatePlayer->gstPrivateContext->numberOfVideoBuffersSent, frames);
+				MW_LOG_WARN("numberOfVideoBuffersSent %d frames %i", privatePlayer->gstPrivateContext->numberOfVideoBuffersSent.load(), frames);
 				isBufferingTimeoutConditionMet = true;
 				
             	{
@@ -5629,13 +5629,13 @@ static GstBusSyncReply bus_sync_handler(GstBus * bus, GstMessage * msg, Interfac
 							g_object_set(msg->src, "rectangle", privatePlayer->gstPrivateContext->videoRectangle, NULL);
 						}
 						MW_LOG_MIL("InterfacePlayerRDK - using %s, setting cached video mute(%d)",
-							GST_OBJECT_NAME(msg->src), privatePlayer->gstPrivateContext->videoMuted);
+							GST_OBJECT_NAME(msg->src), privatePlayer->gstPrivateContext->videoMuted.load());
 						g_object_set(msg->src, "show-video-window", !privatePlayer->gstPrivateContext->videoMuted, NULL);
 					}
 					else if ((privatePlayer->gstPrivateContext->using_westerossink) && !(pInterfacePlayerRDK->m_gstConfigParam->enableRectPropertyCfg))
 					{
 						MW_LOG_MIL("InterfacePlayerRDK - using westerossink, setting cached video mute(%d) and zoom(%d)",
-							privatePlayer->gstPrivateContext->videoMuted, privatePlayer->gstPrivateContext->zoom);
+							privatePlayer->gstPrivateContext->videoMuted.load(), privatePlayer->gstPrivateContext->zoom);
 						g_object_set(msg->src, "zoom-mode", privatePlayer->gstPrivateContext->zoom, NULL );
 						g_object_set(msg->src, "show-video-window", !privatePlayer->gstPrivateContext->videoMuted, NULL);
 					}
@@ -5643,7 +5643,7 @@ static GstBusSyncReply bus_sync_handler(GstBus * bus, GstMessage * msg, Interfac
 					{
 						MW_LOG_MIL("InterfacePlayerRDK setting cached rectangle(%s), video mute(%d) and zoom(%d)",
 							privatePlayer->gstPrivateContext->videoRectangle,
-							privatePlayer->gstPrivateContext->videoMuted,
+							privatePlayer->gstPrivateContext->videoMuted.load(),
 							privatePlayer->gstPrivateContext->zoom);
 						g_object_set(msg->src, "rectangle", privatePlayer->gstPrivateContext->videoRectangle, NULL);
 						g_object_set(msg->src, "zoom-mode", privatePlayer->gstPrivateContext->zoom, NULL );
