@@ -121,14 +121,8 @@ void player_CleanUpSharedMem(void* shmPointer, key_t shmKey, size_t shmLen)
 {
 	if( NULL != shmPointer && (void*)-1 != shmPointer)
 	{
-		// Clamp to the real segment size; callers may pass a larger shmLen
-		struct shmid_ds segInfo;
-		int lookupId = shmget(shmKey, 0, SHM_ACCESS_PERMISSION);
-		if( lookupId != -1 && 0 == shmctl(lookupId, IPC_STAT, &segInfo) )
-		{
-			size_t segSize = (size_t)segInfo.shm_segsz;
-			secure_memzero(shmPointer, (shmLen < segSize) ? shmLen : segSize);
-		}
+
+		secure_memzero(shmPointer, shmLen);
 
 		// detach shared memory
 		if( -1 == shmdt(shmPointer) )
