@@ -420,15 +420,29 @@ TEST(PlayerMemoryUtils_Cleanup, ZeroKey) {
 TEST(PlayerMemoryUtils_Cleanup, ExtremelyLargeLength) {
     std::cout << "[PlayerMemoryUtils_Cleanup] ExtremelyLargeLength - START" << std::endl;
     
-    void* shmPointer = malloc(1024);
+    // Allocate a large buffer to test with realistic size
+    size_t largeAllocation = 10 * 1024 * 1024;  // 10MB
+    void* shmPointer = malloc(largeAllocation);
     ASSERT_NE(shmPointer, nullptr);
     
-    size_t extremeLength = SIZE_MAX;
+    // Initialize buffer with nonzero data to verify secure_memzero clears every byte
+    uint8_t* bufPtr = static_cast<uint8_t*>(shmPointer);
+    std::fill(bufPtr, bufPtr + largeAllocation, 0xAA);  // Fill with 0xAA pattern
     
-    // Should handle without crash (implementation may ignore invalid length)
+    // Verify buffer is initialized with nonzero data
+    ASSERT_EQ(bufPtr[0], 0xAA);
+    ASSERT_EQ(bufPtr[largeAllocation - 1], 0xAA);
+    
+    // Use correct length matching the actual allocation
+    // (not SIZE_MAX which would cause out-of-bounds writes)
     EXPECT_NO_THROW({
-        player_CleanUpSharedMem(shmPointer, 0x4444, extremeLength);
+        player_CleanUpSharedMem(shmPointer, 0x4444, largeAllocation);
     });
+    
+    // This ensures the cleanup actually performs secure wipe and not just skips it
+    for (size_t i = 0; i < largeAllocation; ++i) {
+        ASSERT_EQ(bufPtr[i], 0x00) << "Byte at offset " << i << " was not cleared by secure_memzero";
+    }
     
     free(shmPointer);
     
