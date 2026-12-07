@@ -178,7 +178,7 @@ enum class InterfaceCB
 class InterfacePlayerRDK
 {
 	private:
-		bool trickTeardown;
+		std::atomic<bool> trickTeardown;
 		std::mutex mMutex;
 		mutable std::mutex mDrmSystemMutex;
 		std::map<std::string, int> configMap;
