@@ -560,8 +560,11 @@ gst_subtecsink_event (GstBaseSink * sink, GstEvent * event)
                         "%s generating timestamp %u",
                         __func__,
                         static_cast<std::uint32_t>(timestampMs));
-        subtecsink->m_channel->SendTimestampPacket((timestampMs));
-        subtecsink->m_send_timestamp = false;
+        if (subtecsink->m_channel)
+        {
+          subtecsink->m_channel->SendTimestampPacket((timestampMs));
+          subtecsink->m_send_timestamp = false;
+        }
       }
       gst_event_unref(event);
       res = TRUE;
@@ -621,8 +624,11 @@ gst_subtecsink_render (GstBaseSink * sink, GstBuffer * buffer)
                         __func__,
                         static_cast<std::uint32_t>(timestampMs));
 
-      subtecsink->m_channel->SendTimestampPacket((timestampMs));
-      subtecsink->m_send_timestamp = false;
+      if (subtecsink->m_channel)
+      {
+        subtecsink->m_channel->SendTimestampPacket((timestampMs));
+        subtecsink->m_send_timestamp = false;
+      }
     }
 
     auto offset = static_cast<gint64>(GST_BUFFER_OFFSET(buffer));
@@ -630,7 +636,8 @@ gst_subtecsink_render (GstBaseSink * sink, GstBuffer * buffer)
       offset = 0;
       
     GST_DEBUG_OBJECT (subtecsink, "sending data packet with offset %" G_GINT64_FORMAT " buffer %" G_GUINT64_FORMAT, offset, GST_BUFFER_OFFSET(buffer));
-    subtecsink->m_channel->SendDataPacket(std::move(dataBuffer), 0 - offset);
+    if (subtecsink->m_channel)
+      subtecsink->m_channel->SendDataPacket(std::move(dataBuffer), 0 - offset);
   }
 
   return GST_FLOW_OK;
