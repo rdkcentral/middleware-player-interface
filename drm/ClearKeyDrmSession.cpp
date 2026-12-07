@@ -500,17 +500,15 @@ int ClearKeySession::decrypt(GstBuffer* keyIDBuffer, GstBuffer* ivBuffer, GstBuf
 				}
 				// Skip the clear byte range from source buffer.
 				iCurrSource += nBytesClear;
-						// Copy cipher bytes from f_pbData to target buffer.
-						memcpy(pbCurrTarget, (uint8_t*) bufferMap.data + iCurrSource, nBytesEncrypted);
+				// Copy cipher bytes from f_pbData to target buffer.
+				memcpy(pbCurrTarget, (uint8_t*) bufferMap.data + iCurrSource, nBytesEncrypted);
 
-						// Adjust current pointer of target buffer.
-						pbCurrTarget += nBytesEncrypted;
+				// Adjust current pointer of target buffer.
+				pbCurrTarget += nBytesEncrypted;
 
-						// Adjust current offset of source buffer.
-						iCurrSource += nBytesEncrypted;
-						cbData += nBytesEncrypted;
-					}
-				}
+				// Adjust current offset of source buffer.
+				iCurrSource += nBytesEncrypted;
+				cbData += nBytesEncrypted;
 			}
 	        else
 	        {
@@ -534,8 +532,8 @@ int ClearKeySession::decrypt(GstBuffer* keyIDBuffer, GstBuffer* ivBuffer, GstBuf
 					uint8_t *pbCurrTarget = bufferMap.data;
 					uint32_t iCurrSource = 0;
 
-			        for (int i = 0; i < subSampleCount; i++)
-			        {
+				for (int i = 0; i < subSampleCount; i++)
+				{
 						if (!gst_byte_reader_get_uint16_be(reader, &nBytesClear)
 								|| !gst_byte_reader_get_uint32_be(reader, &nBytesEncrypted))
 						{
