@@ -174,7 +174,11 @@ void PlayerScheduler::StopScheduler()
 {
 	MW_LOG_WARN("Stopping Async Worker Thread");
 	// Clean up things in queue
-	mSchedulerRunning = false;
+	{
+		// Write the flag under mQMutex, the same lock the worker reads it under
+		std::lock_guard<std::mutex>lock(mQMutex);
+		mSchedulerRunning = false;
+	}
 
 	//allow StopScheduler() to be called without warning from a nonsuspended state and
 	//not cause an error in ResumeScheduler() below due to trying to unlock an unlocked lock
