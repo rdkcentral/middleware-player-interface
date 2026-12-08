@@ -299,9 +299,8 @@ TEST_F(PlayerDirectRialtoCCManagerTest,
 
 /**
  * @test ResetState_ClearsControlHandle
- * @brief ResetState() must call Stop() (-> StopRendering()) on the still-
- *        valid control without deadlocking on m_controlMutex, then clear
- *        the control so a subsequent StartRendering() is a no-op.
+ * @brief ResetState() must mute the still-valid control while holding
+ *        m_controlMutex, then clear the control so StartRendering() is a no-op.
  */
 TEST_F(PlayerDirectRialtoCCManagerTest,
 	ResetState_ClearsControlHandle)

@@ -105,14 +105,17 @@ private:
 	/// configuration happen as one atomic critical section.
 	int SetTrackLocked(const std::string &track, CCFormat format);
 
+	/// Stop rendering, assuming m_controlMutex is already held.
+	void StopRenderingLocked();
+
 	/// Guards m_control and SetTrack()'s writes / Initialize()'s reads of
 	/// the inherited mTrack / mTrackFormat cache. InvalidateHandle() also
 	/// takes this lock, so any SetTrack() / StartRendering() /
 	/// StopRendering() call already in progress on the old handle completes
 	/// before InvalidateHandle() clears the pointer and returns -
 	/// preventing use-after-free when the handle owner is destroyed
-	/// concurrently. ResetState() clears mTrack / mTrackFormat via the base
-	/// class before taking this lock (see ResetState() for why).
+	/// concurrently. ResetState() also clears mTrack / mTrackFormat while
+	/// holding this lock.
 	mutable std::mutex m_controlMutex;
 
 	/// Non-owning pointer to the AampRialtoPlayer CC control interface.

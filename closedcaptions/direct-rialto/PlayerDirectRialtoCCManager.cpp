@@ -203,6 +203,11 @@ void PlayerDirectRialtoCCManager::StopRendering()
 {
 	MW_LOG_INFO("ENTRY — muting CC");
 	std::lock_guard<std::mutex> lock(m_controlMutex);
+	StopRenderingLocked();
+}
+
+void PlayerDirectRialtoCCManager::StopRenderingLocked()
+{
 	if (m_control == nullptr)
 	{
 		MW_LOG_WARN("No control handle — cannot mute");
@@ -215,13 +220,11 @@ void PlayerDirectRialtoCCManager::StopRendering()
 void PlayerDirectRialtoCCManager::ResetState()
 {
 	MW_LOG_INFO("ENTRY");
-	// Stop() -> StopRendering() re-enters m_controlMutex; call it before
-	// taking the lock to avoid deadlocking on this non-recursive mutex.
-	Stop();
 	std::lock_guard<std::mutex> lock(m_controlMutex);
-	// Reset the cached track/rendering fields under the same lock that
-	// SetTrack()/Initialize() use to access them, avoiding a race with a
-	// concurrent call to either.
+	EnsureRendererCommsInitialized();
+	MW_LOG_WARN("PlayerCCManagerBase::mEnabled=%d", mEnabled);
+	MW_LOG_INFO("ENTRY — muting CC");
+	StopRenderingLocked();
 	ResetTrackState();
 	m_control = nullptr;
 	MW_LOG_INFO("EXIT");

@@ -76,13 +76,11 @@ int PlayerRialtoCCManager::GetId()
 void PlayerRialtoCCManager::ResetState()
 {
 	MW_LOG_INFO("PlayerRialtoCCManager::Resetting");
-	// Stop() -> StopRendering() re-enters mControlMutex; call it before
-	// taking the lock to avoid deadlocking on this non-recursive mutex.
-	Stop();
 	std::lock_guard<std::mutex> lock(mControlMutex);
-	// Reset the cached track/rendering fields under the same lock that
-	// SetTrack()/Initialize() use to access them, avoiding a race with a
-	// concurrent call to either.
+	EnsureRendererCommsInitialized();
+	MW_LOG_WARN("PlayerCCManagerBase::mEnabled=%d", mEnabled);
+	MW_LOG_INFO("PlayerRialtoCCManager::muting");
+	StopRenderingLocked();
 	ResetTrackState();
 	mSubtitleControlHandle = nullptr;
 }
@@ -207,6 +205,12 @@ void PlayerRialtoCCManager::StopRendering()
 	MW_LOG_INFO("PlayerRialtoCCManager::muting");
 
 	std::lock_guard<std::mutex> lock(mControlMutex);
+	StopRenderingLocked();
+	return;
+}
+
+void PlayerRialtoCCManager::StopRenderingLocked()
+{
 	if (nullptr != mSubtitleControlHandle)
 	{
 		g_object_set(mSubtitleControlHandle, "mute", TRUE, NULL);
@@ -215,7 +219,6 @@ void PlayerRialtoCCManager::StopRendering()
 	{
 		MW_LOG_INFO("PlayerRialtoCCManager::Failed to mute");
 	}
-	return;
 }
 
 /* NOTE WELL: SetDigitalChannel() and SetAnalogChannel() should never be
