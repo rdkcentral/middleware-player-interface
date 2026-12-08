@@ -191,6 +191,7 @@ bool ContentProtectionFirebolt::AcquireLicenseOpenOrUpdate( std::string clientId
 
 	bool ret = false;
 	bool result = false;
+	bool ambiguousOpenOutcome = false;
 	unsigned int retryCount = 0;
 	bool update = false;
 	int32_t errorCode = CONTENT_SECURITY_MANAGER_DRM_GEN_ERR_NONE;
@@ -407,7 +408,15 @@ bool ContentProtectionFirebolt::AcquireLicenseOpenOrUpdate( std::string clientId
 					{
 						*statusCode = CONTENT_SECURITY_MANAGER_DRM_FAILURE;
 						*reasonCode = CONTENT_SECURITY_MANAGER_SERVICE_TIMEOUT;
-						MW_LOG_ERR("ContentProtection %s Firebolt transport timeout, treating as retryable license timeout", apiName);
+						ambiguousOpenOutcome = !update;
+						if (ambiguousOpenOutcome)
+						{
+							MW_LOG_ERR("ContentProtection OpenDrmSession outcome is unknown after timeout; suppressing automatic retry to avoid a duplicate session");
+						}
+						else
+						{
+							MW_LOG_ERR("ContentProtection %s Firebolt transport timeout, treating as retryable license timeout", apiName);
+						}
 					}
 					else if (errorCode == static_cast<int32_t>(Firebolt::Error::NotConnected))
 					{
@@ -422,6 +431,10 @@ bool ContentProtectionFirebolt::AcquireLicenseOpenOrUpdate( std::string clientId
 				}
 				if(!ret)
 				{
+					if (ambiguousOpenOutcome)
+					{
+						break;
+					}
 					//As per Secmanager retry is meaningful only for
 					//Digital Rights Management Failure Class (200) or
 					//Watermarking Failure Class (300)

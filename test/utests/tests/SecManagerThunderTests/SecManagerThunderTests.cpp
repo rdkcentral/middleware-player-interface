@@ -440,15 +440,20 @@ TEST_F(SecManagerThunderTests, AcquireSuccessFalseNoLicenseFails)
 
 TEST_F(SecManagerThunderTests, AcquireRpcTransportFailureKeepsDefaults)
 {
-	// rpcResult == false, empty response object -> default 200:1 preserved
+	// A transport failure on open has an unknown server-side outcome. Do not
+	// issue another open that could create a duplicate session.
 	g_FakeThunder.responses.push_back({false, JsonObject{}});
+	g_FakeThunder.responses.push_back({true, SuccessResponse("42", B64("L", 1))});
 
+	size_t before = BaseCallCount();
 	ContentSecurityManagerSession session;
 	bool ret; int32_t st, rc, bs; char *lic = nullptr; size_t licLen = 0;
 	Acquire(ret, session, st, rc, bs, &lic, &licLen);
 	EXPECT_FALSE(ret);
 	EXPECT_EQ(st, CONTENT_SECURITY_MANAGER_DRM_FAILURE);
 	EXPECT_EQ(rc, CONTENT_SECURITY_MANAGER_SERVICE_CON_FAILURE);
+	EXPECT_EQ(g_FakeThunder.calls.size() - before, 1u);
+	EXPECT_EQ(g_FakeThunder.responses.size(), 1u);
 }
 
 TEST_F(SecManagerThunderTests, AcquireSuccessEmptyLicenseStringFails)
@@ -523,6 +528,20 @@ TEST_F(SecManagerThunderTests, Err_200_4_ConnectionFailureRetries)
 	EXPECT_EQ(rc, 4);
 	// 200:4 = network connection failure -> retried (vs 200:1 which is not)
 	EXPECT_EQ(g_FakeThunder.calls.size() - before, (size_t)MAX_LICENSE_REQUEST_ATTEMPTS);
+}
+
+TEST_F(SecManagerThunderTests, ExplicitRetryableResponseStillRetriesOpen)
+{
+	g_FakeThunder.responses.push_back({false, FailureContext(200, 4)});
+	g_FakeThunder.responses.push_back({true, SuccessResponse("52", B64("L", 1))});
+	size_t before = BaseCallCount();
+	ContentSecurityManagerSession session;
+	bool ret; int32_t st, rc, bs; char *lic = nullptr; size_t licLen = 0;
+	Acquire(ret, session, st, rc, bs, &lic, &licLen);
+	EXPECT_TRUE(ret);
+	EXPECT_EQ(g_FakeThunder.calls.size() - before, 2u);
+	EXPECT_EQ(session.getSessionID(), "52");
+	free(lic);
 }
 
 TEST_F(SecManagerThunderTests, Err_200_5_BusyRetries)

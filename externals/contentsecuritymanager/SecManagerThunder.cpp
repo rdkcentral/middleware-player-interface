@@ -137,6 +137,7 @@ bool SecManagerThunder::AcquireLicenseOpenOrUpdate( std::string clientId, std::s
 
 	bool ret = false;
 	bool rpcResult = false;
+	bool ambiguousOpenOutcome = false;
 	unsigned int retryCount = 0;
 	bool update = false;	
 	//Initializing it with default error codes (which would be sent if there any jsonRPC
@@ -214,6 +215,7 @@ bool SecManagerThunder::AcquireLicenseOpenOrUpdate( std::string clientId, std::s
 			{
 				MW_LOG_DEBUG("[SessionIdString] SecManager request method=%s sessionId='%s' retry=%u",
 					apiName, session.getSessionID().c_str(), retryCount);
+				response = JsonObject{};
 				rpcResult = mSecManagerObj.InvokeJSONRPC(apiName, param, response, 10000);
 				if (rpcResult)
 				{
@@ -303,20 +305,35 @@ bool SecManagerThunder::AcquireLicenseOpenOrUpdate( std::string clientId, std::s
 				}
 				else
 				{
-					/*
-					 * JSON-RPC transport failure or timeout: no response was received,
-					 * so there is no secManagerResultContext to parse. SecManager may
-					 * still have completed the transaction server-side. Treat this as a
-					 * retryable connection failure rather than the non-retryable
-					 * default 200:1, so a transient transport hiccup does not hard-fail
-					 * the tune.
-					 */
-					*statusCode = CONTENT_SECURITY_MANAGER_DRM_FAILURE;
-					*reasonCode = CONTENT_SECURITY_MANAGER_SERVICE_CON_FAILURE;
-					MW_LOG_ERR("SecManager %s JSON-RPC call failed, treating as retryable connection failure", apiName);
+					const bool explicitFailureResponse =
+						response.HasLabel("secManagerResultContext") ||
+						(response.HasLabel("success") && !response["success"].Boolean());
+					if (explicitFailureResponse)
+					{
+						MW_LOG_ERR("SecManager %s returned an unsuccessful response", apiName);
+					}
+					else
+					{
+						/*
+						 * No response was received. On an open call the server may
+						 * nevertheless have created a session, so retrying open could
+						 * create an orphaned duplicate.
+						 */
+						*statusCode = CONTENT_SECURITY_MANAGER_DRM_FAILURE;
+						*reasonCode = CONTENT_SECURITY_MANAGER_SERVICE_CON_FAILURE;
+						ambiguousOpenOutcome = !session.isSessionValid();
+						if (ambiguousOpenOutcome)
+						{
+							MW_LOG_ERR("SecManager openPlaybackSession outcome is unknown; suppressing automatic retry to avoid a duplicate session");
+						}
+						else
+						{
+							MW_LOG_ERR("SecManager %s JSON-RPC call failed, treating as retryable connection failure", apiName);
+						}
+					}
 				}
 				// TODO: Sort these values out for backward compatibility
-				if(rpcResult && response.HasLabel("secManagerResultContext"))
+				if(response.HasLabel("secManagerResultContext"))
 				{
 					JsonObject resultContext = response["secManagerResultContext"].Object();
 
@@ -330,6 +347,10 @@ bool SecManagerThunder::AcquireLicenseOpenOrUpdate( std::string clientId, std::s
 
 				if(!ret)
 				{
+					if (ambiguousOpenOutcome)
+					{
+						break;
+					}
 					//As per Secmanager retry is meaningful only for
 					//Digital Rights Management Failure Class (200) or
 					//Watermarking Failure Class (300)
