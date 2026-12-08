@@ -161,6 +161,11 @@ class GstHandlerControl{
 	 * @return true if no handlers are running when the function exits e.g. instancesRunning() ==0
 	 */
 	bool waitForDone(int MaximumDelayMilliseconds, std::string errormessage);
+
+	/**
+	 * @brief Disable new handlers and wait until all active handlers have completed.
+	 */
+	void waitUntilDone();
 };
 
 #endif /* GST_HANDLER_CONTROL_H  */
