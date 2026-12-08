@@ -251,10 +251,9 @@ protected:
 	 * @brief Reset mOptions/mTrack/mTrackFormat/mLastTextTracks/mEnabled/
 	 *        mTrickplayStarted/mParentalCtrlLocked to their initial values.
 	 *        Does NOT call Stop(). Subclasses whose SetTrack()/Initialize()
-	 *        access these fields under a control mutex must call this while
-	 *        holding that same mutex (after calling Stop() separately,
-	 *        outside the lock) instead of calling ResetState() directly, to
-	 *        avoid racing with a concurrent SetTrack()/Initialize() call.
+	 *        access these fields under a control mutex must stop rendering
+	 *        through an already-locked helper and call this while holding that
+	 *        same mutex, so reset is atomic with respect to those operations.
 	 */
 	void ResetTrackState();
 

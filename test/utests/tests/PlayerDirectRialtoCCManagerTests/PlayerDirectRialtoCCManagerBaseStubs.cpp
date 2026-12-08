@@ -75,10 +75,8 @@ void PlayerCCManagerBase::Stop()
 
 void PlayerCCManagerBase::ResetState()
 {
-	// Mirrors the real PlayerCCManagerBase::ResetState(), which calls Stop()
-	// (-> StopRendering()) before clearing state; this exercises the same
-	// mutex re-entrancy that PlayerDirectRialtoCCManager::ResetState() must
-	// avoid deadlocking on.
+	// Mirrors the base implementation. The direct Rialto subclass overrides
+	// this and uses StopRenderingLocked() to keep reset atomic.
 	Stop();
 	ResetTrackState();
 }
