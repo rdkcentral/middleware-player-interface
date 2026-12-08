@@ -995,8 +995,7 @@ TEST_F(InterfacePlayerTests, InitializeSourceForPlayer_Video)
 
 	mInterfaceGstPlayer->InitializeSourceForPlayer(playerInstance, source, mediaType);
 
-	// Readiness is published by the caller once stream->source is installed.
-	EXPECT_FALSE(stream->sourceConfigured);
+	EXPECT_TRUE(stream->sourceConfigured);
 
 	delete g_mockGstUtils;
 }
@@ -1123,8 +1122,7 @@ TEST_F(InterfacePlayerTests, InitializeSourceForPlayer_Audio_CapsNull)
 
 	mInterfaceGstPlayer->InitializeSourceForPlayer(playerInstance, source, mediaType);
 
-	// Readiness is published by the caller once stream->source is installed.
-	EXPECT_FALSE(stream->sourceConfigured);
+	EXPECT_TRUE(stream->sourceConfigured);
 
 	delete g_mockGstUtils;
 }
