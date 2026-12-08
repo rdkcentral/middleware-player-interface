@@ -171,6 +171,30 @@ TEST_F(GstHandlerControlFillTests, WaitForDoneReturnsWhenScopeEndsEarly)
 	EXPECT_LT(std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count(), 1000);
 }
 
+TEST_F(GstHandlerControlFillTests, WaitUntilDoneBlocksUntilScopeEnds)
+{
+	std::atomic<bool> finished{false};
+	auto scope = mControl.getScopeHelper();
+
+	std::thread t([&]
+	{
+		mControl.waitUntilDone();
+		finished = true;
+	});
+
+	auto entryDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+	while (mControl.isEnabled() && std::chrono::steady_clock::now() < entryDeadline)
+	{
+		std::this_thread::yield();
+	}
+	EXPECT_FALSE(mControl.isEnabled());
+	EXPECT_FALSE(finished.load());
+
+	scope = GstHandlerControl::ScopeHelper();
+	t.join();
+	EXPECT_TRUE(finished.load());
+}
+
 TEST_F(GstHandlerControlFillTests, ReturnStraightAwayEnabledFalse)
 {
 	auto scope = mControl.getScopeHelper();

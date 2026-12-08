@@ -255,6 +255,11 @@ InterfacePlayerRDK::~InterfacePlayerRDK()
 	DisconnectSignals();
 	RemoveProbes();
 	CancelPendingCallbacks();
+	{
+		std::lock_guard<std::mutex> bufferingLock(gstPrivateContext->bufferingTimeoutMutex);
+		gstPrivateContext->bufferingTimeoutControl.disable();
+	}
+	gstPrivateContext->bufferingTimeoutControl.waitUntilDone();
 	interfacePlayerPriv->gstPrivateContext->StopConfigureToFirstFrameProfile();
 	DestroyPipeline();
 	/* safe delete configuration parameter */
@@ -1810,7 +1815,7 @@ void InterfacePlayerRDK::Stop(bool keepLastFrame)
 	 * should not have a significant performance impact.*/
 	interfacePlayerPriv->gstPrivateContext->syncControl.waitForDone(50, "bus_sync_handler");
 	interfacePlayerPriv->gstPrivateContext->aSyncControl.waitForDone(50, "bus_message");
-	interfacePlayerPriv->gstPrivateContext->bufferingTimeoutControl.waitForDone(50, "buffering_timeout");
+	interfacePlayerPriv->gstPrivateContext->bufferingTimeoutControl.waitUntilDone();
 	interfacePlayerPriv->gstPrivateContext->callbackControl.disable();
 	DisconnectSignals();
 	interfacePlayerPriv->gstPrivateContext->aSyncControl.waitForDone(100, "callback handler");
@@ -5345,6 +5350,7 @@ static gboolean buffering_timeout(InterfacePlayerRDK *pInterfacePlayerRDK, std::
 		return G_SOURCE_REMOVE;
 	}
 	HANDLER_CONTROL_HELPER(privatePlayer->gstPrivateContext->bufferingTimeoutControl, G_SOURCE_REMOVE);
+	auto calloutScopeHelper = std::make_shared<GstHandlerControl::ScopeHelper>(std::move(scopeHelper));
 
 	bool isBufferingTimeoutConditionMet = false;
 	bool isPlayerReady = false;
@@ -5410,6 +5416,7 @@ static gboolean buffering_timeout(InterfacePlayerRDK *pInterfacePlayerRDK, std::
 		}
 
 		callout = [bufferingTimeoutCb = pInterfacePlayerRDK->OnBuffering_timeoutCb, socInterface = privatePlayer->socInterface,
+				   calloutScopeHelper,
 				   privatePlayer, pipeline, targetState, profileActive, queuedFrames, bufferingTimeoutCnt, isBufferingTimeoutConditionMet, isPlayerReady]()
 		{
 			bool isRateCorrectionDefaultOnPlaying = false;
@@ -5442,6 +5449,7 @@ static gboolean buffering_timeout(InterfacePlayerRDK *pInterfacePlayerRDK, std::
 			}
 			if (bufferingTimeoutCb)
 			{
+				calloutScopeHelper.reset();
 				bufferingTimeoutCb(isBufferingTimeoutConditionMet, isRateCorrectionDefaultOnPlaying, isPlayerReady);
 			}
 		};
