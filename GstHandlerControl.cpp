@@ -89,3 +89,10 @@ bool GstHandlerControl::waitForDone(int MaximumDelayMilliseconds, std::string na
 		return true;
 	}
 }
+
+void GstHandlerControl::waitUntilDone()
+{
+	std::unique_lock<std::mutex> lock(mSync);
+	mEnabled = false;
+	mDoneCond.wait(lock, [this]() { return mInstanceCount == 0; });
+}
