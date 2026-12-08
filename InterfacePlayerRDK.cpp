@@ -3559,6 +3559,12 @@ bool InterfacePlayerRDK::WaitForSourceSetup(int mediaType)
 	std::unique_lock<std::mutex> lock(mSourceSetupMutex);
 	MW_LOG_WARN("Source element[%p] for track[%d] not configured, waiting for setup!", stream->source, type);
 
+	if (mPauseInjector)
+	{
+		MW_LOG_WARN("Wait for source element setup for track[%d] skipped while injector is paused!", mediaType);
+		return false;
+	}
+
 	while (timeRemaining >= 0)
 	{
 		// Wait for either a notification or timeout
@@ -3635,10 +3641,10 @@ bool InterfacePlayerRDK::SendHelper(int type, MediaSample&& sample, bool initFra
 	}
 
 	bool segmentEventSent = false;
-	bool isFirstBuffer = stream->resetPosition;
 	// Make sure source element is present before data is injected
 	// If format is FORMAT_INVALID, we don't know what we are doing here
 	pthread_mutex_lock(&stream->sourceLock);
+	bool isFirstBuffer = stream->resetPosition;
 
 	if (!stream->sourceConfigured && stream->format != GST_FORMAT_INVALID)
 	{
@@ -3810,8 +3816,11 @@ bool InterfacePlayerRDK::SendHelper(int type, MediaSample&& sample, bool initFra
 
 void InterfacePlayerRDK::PauseInjector()
 {
-	std::unique_lock<std::mutex> lock(mSourceSetupMutex);
-	mPauseInjector = true;
+	{
+		std::lock_guard<std::mutex> lock(mSourceSetupMutex);
+		mPauseInjector = true;
+	}
+	mSourceSetupCV.notify_all();
 }
 
 void InterfacePlayerRDK::ResumeInjector()

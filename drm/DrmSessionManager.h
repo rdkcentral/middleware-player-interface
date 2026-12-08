@@ -176,7 +176,7 @@ private:
 	char* accessToken;
 	int accessTokenLen;
 	SessionMgrState sessionMgrState;
-	std::mutex accessTokenMutex;
+	std::mutex mSessionDataMutex;
 	std::mutex mDrmSessionLock;
 	bool mEnableAccessAttributes;
 	int mMaxDRMSessions;
@@ -192,6 +192,7 @@ private:
 	 *
  	 */
 	DrmSessionManager& operator=(const DrmSessionManager &) = delete;
+	ContentSecurityManagerSession getContentSecurityManagerSession();
 	/**
 	 *  @fn write_callback
 	 *  @param[in]	ptr - Pointer to received data.
