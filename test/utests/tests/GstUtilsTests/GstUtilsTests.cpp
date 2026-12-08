@@ -93,3 +93,9 @@ TEST_F(GstUtilsTests, GstCapsFormatsTest)
         ASSERT_FALSE(GetCaps(GstCapsFormats[i]));
     }
 }
+
+TEST(GstUtilsCoverage, PlayerCliGstInitDoesNotCrash)
+{
+	PlayerCliGstInit(nullptr, nullptr);
+	SUCCEED();
+}
