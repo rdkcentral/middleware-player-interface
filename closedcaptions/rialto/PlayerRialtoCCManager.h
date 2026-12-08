@@ -126,6 +126,9 @@ private:
 	/// configuration happen as one atomic critical section.
 	int SetTrackLocked(const std::string &track, const CCFormat format);
 
+	/// Stop rendering, assuming mControlMutex is already held.
+	void StopRenderingLocked();
+
 private:
 	/// Guards mSubtitleControlHandle and SetTrack()'s writes / Initialize()'s
 	/// reads of the inherited mTrack / mTrackFormat cache. InvalidateHandle()
