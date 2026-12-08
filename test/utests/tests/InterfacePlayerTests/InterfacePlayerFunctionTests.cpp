@@ -160,8 +160,8 @@ TEST_F(InterfacePlayerTests, ConfigurePipelineAbortsWhenPriorTeardownTimesOut)
 	mPlayerContext->mTeardownInProgress = true;
 	EXPECT_CALL(*g_mockGStreamer, gst_pipeline_new(_)).Times(0);
 
-	mInterfaceGstPlayer->ConfigurePipeline(StreamCodecInfo{GST_FORMAT_INVALID, GST_FORMAT_INVALID, GST_FORMAT_INVALID},
-		false, false, false, 0, GST_NORMAL_PLAY_RATE, "testPipeline", 0, false, "testManifest", false);
+	EXPECT_FALSE(mInterfaceGstPlayer->ConfigurePipeline(StreamCodecInfo{GST_FORMAT_INVALID, GST_FORMAT_INVALID, GST_FORMAT_INVALID},
+		false, false, false, 0, GST_NORMAL_PLAY_RATE, "testPipeline", 0, false, "testManifest", false));
 
 	EXPECT_FALSE(mPlayerContext->bufferingTimeoutControl.isEnabled());
 	EXPECT_EQ(mPlayerContext->pipeline, nullptr);

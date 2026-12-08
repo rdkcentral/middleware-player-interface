@@ -369,8 +369,9 @@ class InterfacePlayerRDK
         	 * @param url URL of the manifest used to configure stream setup.
         	 * @param enableLiveLatency Whether to enable live-latency mode in the
         	 *        RialtoSink streams-info context. Defaults to false.
+		* @return true if configuration succeeds; false if configuration fails.
         	 */
-        	void ConfigurePipeline(int, int, int, bool, bool, bool, int32_t, gint, const char *, int, bool, std::string url, bool enableLiveLatency = false);
+	bool ConfigurePipeline(int, int, int, bool, bool, bool, int32_t, gint, const char *, int, bool, std::string url, bool enableLiveLatency = false);
 
         	/**
         	 * @brief Configures the GStreamer pipeline.
@@ -386,8 +387,9 @@ class InterfacePlayerRDK
         	 * @param url URL of the manifest used to configure stream setup.
         	 * @param enableLiveLatency Whether to enable live-latency mode in the
         	 *        RialtoSink streams-info context. Defaults to false.
+		* @return true if configuration succeeds; false if configuration fails.
         	 */
-			void ConfigurePipeline(StreamCodecInfo&& codecInfo, bool bESChangeStatus, bool setReadyAfterPipelineCreation, bool isSubEnable, int32_t trackId, gint rate, const char *pipelineName, int PipelinePriority, bool FirstFrameFlag, std::string url, bool enableLiveLatency = false);
+			bool ConfigurePipeline(StreamCodecInfo&& codecInfo, bool bESChangeStatus, bool setReadyAfterPipelineCreation, bool isSubEnable, int32_t trackId, gint rate, const char *pipelineName, int PipelinePriority, bool FirstFrameFlag, std::string url, bool enableLiveLatency = false);
 
         	/**
         	 * @brief Enables or disables pausing on playback start.
