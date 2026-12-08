@@ -4236,3 +4236,16 @@ TEST(PlayerJsonParseException, VerifyThatWhatReturnsTheExpectedErrorMessage) {
 
     std::cout << "Exiting VerifyThatWhatReturnsTheExpectedErrorMessage test" << std::endl;
 }
+
+unsigned char *player_Base64_URL_Decode(const char *src, size_t *len, size_t srcLen);
+
+TEST(PlayerJsonObjectCoverage, Base64UrlDecode)
+{
+	const char *src = "aGVsbG8"; // "hello", URL-safe base64 without padding
+	size_t len = 0;
+	unsigned char *out = player_Base64_URL_Decode(src, &len, strlen(src));
+	ASSERT_NE(nullptr, out);
+	EXPECT_EQ(5u, len);
+	EXPECT_EQ(0, memcmp(out, "hello", 5));
+	free(out);
+}

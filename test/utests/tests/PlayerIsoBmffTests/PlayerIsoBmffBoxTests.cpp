@@ -3569,3 +3569,11 @@ TEST(GenericContainerExtended, MixedBoxTypes) {
     
     std::cout << "[GenericContainerExtended] MixedBoxTypes - PASS" << std::endl;
 }
+
+TEST(PlayerIsoBmffBoxCoverage, BaseTruncateIsNoOp)
+{
+	player_isobmff::IsoBmffBox box(8, "free");
+	box.truncate();
+	box.truncate(4);
+	EXPECT_EQ(8u, box.getSize());
+}
