@@ -177,9 +177,22 @@ else
 fi
 
 if [ "$build_coverage" -eq "1" ]; then
-    lcov --directory ${TEST_DIR} -b ${PLAYER_DIR} --capture --rc geninfo_unexecuted_blocks=1 --output-file all.info && \
-    lcov --remove all.info "*/test/*" "*/.libs/*" "/usr/*" --output-file all.cleaned.info && \
-    genhtml --demangle-cpp -o CombinedCoverage all.cleaned.info
-    echo "Checking for CombinedCoverage directory in $(pwd):"
-    ls -l CombinedCoverage || echo "No CombinedCoverage directory in $(pwd)"
+    # lcov 2.x treats inconsistent gcov data (e.g. from newer gcc) as fatal; lcov 1.x does not know these keys
+    LCOV_IGNORE=""
+    if lcov --version | grep -q "version 2"; then
+        LCOV_IGNORE="--ignore-errors inconsistent,mismatch,negative,unused"
+    fi
+    lcov --directory ${TEST_DIR} -b ${PLAYER_DIR} --capture --rc geninfo_unexecuted_blocks=1 ${LCOV_IGNORE} --output-file all.info
+    lcov --remove all.info "*/test/*" "*/.libs/*" "/usr/*" ${LCOV_IGNORE} --output-file all.cleaned.info
+    genhtml --demangle-cpp ${LCOV_IGNORE} -o CombinedCoverage all.cleaned.info
+    if ! lcov --summary all.cleaned.info ${LCOV_IGNORE} > coverage_statistics.txt 2>&1; then
+        cat coverage_statistics.txt
+        echo "ERROR: lcov --summary failed"
+        exit 1
+    fi
+    cat coverage_statistics.txt
+    if [ ! -d CombinedCoverage ]; then
+        echo "ERROR: coverage report was not generated in $(pwd)/CombinedCoverage"
+        exit 1
+    fi
 fi
