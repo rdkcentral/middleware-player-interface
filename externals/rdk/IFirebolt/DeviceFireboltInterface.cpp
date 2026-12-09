@@ -44,6 +44,7 @@ IFirebolt folder to be deleted, as IARM is no longer available as an alternative
 #include <chrono>
 #include <condition_variable>
 #include <thread>
+#include <exception>
 
 std::shared_ptr<DeviceFireboltInterface> s_pDeviceFireboltInterface = nullptr;
 
@@ -341,7 +342,18 @@ static void HDCPEventHandlerFirebolt(const Firebolt::EntOs::Device::HDCPVersionM
 			auto pInstance = PlayerExternalsRdkInterface::GetPlayerExternalsRdkInterfaceInstance();
 			if (pInstance)
 			{
-				pInstance->SetHDMIStatus();
+				try
+				{
+					pInstance->SetHDMIStatus();
+				}
+				catch (const std::exception& e)
+				{
+					MW_LOG_ERR("HDCP refresh worker: SetHDMIStatus failed: %s", e.what());
+				}
+				catch (...)
+				{
+					MW_LOG_ERR("HDCP refresh worker: SetHDMIStatus failed with an unknown exception");
+				}
 			}
 
 			std::lock_guard<std::mutex> lock(hdmiRefreshMutex);
