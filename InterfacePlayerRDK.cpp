@@ -3936,13 +3936,11 @@ void InterfacePlayerRDK::QueueProtectionEvent(const std::string& formatType, con
 	{
 		GstBuffer *pssi = gst_buffer_new_wrapped(PLAYER_G_MEMDUP (initData, initDataSize), (gsize)initDataSize);
 		interfacePlayerPriv->gstPrivateContext->protectionEvent[type] = gst_event_new_protection (protSystemId, pssi, formatType.c_str());
-		pthread_mutex_unlock(&mProtectionLock);
-
 		gst_buffer_unref(pssi);
-		return;
 	}
 	
 	pthread_mutex_unlock(&mProtectionLock);
+	return;
 }
 
 /**
