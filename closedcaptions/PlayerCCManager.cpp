@@ -869,6 +869,17 @@ bool PlayerCCManager::HasInstance()
 }
 
 /**
+ *  @brief Invalidate a CC handle on the singleton, if the singleton exists
+ */
+void PlayerCCManager::InvalidateHandleIfExists(void *handle)
+{
+	if ((mInstance != NULL) && (handle != NULL))
+	{
+		mInstance->InvalidateHandle(handle);
+	}
+}
+
+/**
  *  @brief Reset the state.
  */
 void PlayerCCManagerBase::ResetState()
