@@ -38,6 +38,7 @@
 #include "player-xternal-stats.h"
 #endif
 #include "PlayerUtils.h"
+#include "closedcaptions/PlayerCCManager.h"
 
 #define DEFAULT_BUFFERING_TO_MS 10                       /**< TimeOut interval to check buffer fullness */
 #define DEFAULT_BUFFERING_MAX_MS (1000)                  /**< max buffering time */
@@ -330,6 +331,7 @@ GstPlayerPriv::~GstPlayerPriv()
 	g_clear_object(&audio_dec);
 	g_clear_object(&video_sink);
 	g_clear_object(&audio_sink);
+	PlayerCCManager::InvalidateHandleIfExists(subtitle_sink);
 	g_clear_object(&subtitle_sink);
 	g_clear_object(&task_pool);
 	for (int i = 0; i < GST_TRACK_COUNT; i++)
@@ -1689,6 +1691,8 @@ void InterfacePlayerRDK::TearDownStream(int type)
 	}
 	else if (mediaType == eGST_MEDIATYPE_SUBTITLE)
 	{
+		// The CC manager may hold this sink as its control handle; drop it before the sink is released.
+		PlayerCCManager::InvalidateHandleIfExists(interfacePlayerPriv->gstPrivateContext->subtitle_sink);
 		g_clear_object(&interfacePlayerPriv->gstPrivateContext->subtitle_sink);
 		pthread_mutex_lock(&stream->sourceLock);
 		if (stream->sinkbin)
@@ -2640,6 +2644,7 @@ void InterfacePlayerRDK::SetupClosedCaptionControlStream()
 	if (privatePlayer->gstPrivateContext->subtitle_sink)
 	{
 		MW_LOG_ERR("subtitle_sink already assigned");
+		PlayerCCManager::InvalidateHandleIfExists(privatePlayer->gstPrivateContext->subtitle_sink);
 		g_clear_object(&privatePlayer->gstPrivateContext->subtitle_sink);
 	}
 	if (stream->source)
