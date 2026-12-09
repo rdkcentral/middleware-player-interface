@@ -1174,14 +1174,16 @@ static void type_check_instance( const char * str, GstElement * elem);
  * @brief Signal EOS to the appsrc associated with the supplied media stream
  * @param[in] media_stream the media stream to inject EOS into
  */
-static bool GstPlayer_SignalEOS(gst_media_stream& stream, bool profileActive)
+static bool GstPlayer_SignalEOS(gst_media_stream& stream, bool profileActive, bool markEosReached = false)
 {
 	(void)profileActive;
 	GstElement *source = nullptr;
+	uint64_t sourceGeneration = 0;
 	pthread_mutex_lock(&stream.sourceLock);
 	if (stream.source)
 	{
 		source = GST_ELEMENT(gst_object_ref(stream.source));
+		sourceGeneration = CurrentStreamGeneration(&stream);
 	}
 	pthread_mutex_unlock(&stream.sourceLock);
 
@@ -1196,6 +1198,17 @@ static bool GstPlayer_SignalEOS(gst_media_stream& stream, bool profileActive)
 		if (ret != GST_FLOW_OK)
 		{
 			MW_LOG_WARN("gst_app_src_push_buffer  error: %d", ret);
+		}
+		if (markEosReached)
+		{
+			// EOS went to the retained source only. Commit the flag only if that source is still the configured one;
+			// otherwise a replacement published meanwhile would be wrongly marked as ended.
+			pthread_mutex_lock(&stream.sourceLock);
+			if (stream.source == source && CurrentStreamGeneration(&stream) == sourceGeneration)
+			{
+				stream.eosReached = true;
+			}
+			pthread_mutex_unlock(&stream.sourceLock);
 		}
 		gst_object_unref(source);
 		return true;
@@ -1762,6 +1775,13 @@ void InterfacePlayerRDK::TearDownStream(int type)
 			stream->format = GST_FORMAT_INVALID;
 			stream->codecInfo = MediaCodecInfo{};
 			stream->sourceConfigured = false;
+			if (((mediaType == eGST_MEDIATYPE_VIDEO) && !usingClosedCaptionsControl) ||
+				((mediaType == eGST_MEDIATYPE_SUBTITLE) && usingClosedCaptionsControl))
+			{
+				// A new decoder handle may be generated once the sinkbin is removed. Reset only while still under
+				// sourceLock and only when nothing replaced it, so a replacement's publication cannot be clobbered.
+				interfacePlayerPriv->gstPrivateContext->decoderHandleNotified = false;
+			}
 			if (mediaType == eGST_MEDIATYPE_SUBTITLE)
 			{
 				interfacePlayerPriv->gstPrivateContext->usingClosedCaptionsControl = false;
@@ -1773,12 +1793,6 @@ void InterfacePlayerRDK::TearDownStream(int type)
 		{
 			MW_LOG_WARN("[RDKEMW-27866] TearDownStream: mediaType[%d] replacement detected by generation (teardown=%llu now=%llu), format/codec/readiness/handles preserved",
 						mediaType, (unsigned long long)teardownGeneration, (unsigned long long)CurrentStreamGeneration(stream));
-		}
-		else if (((mediaType == eGST_MEDIATYPE_VIDEO) && !usingClosedCaptionsControl) ||
-				 ((mediaType == eGST_MEDIATYPE_SUBTITLE) && usingClosedCaptionsControl))
-		{
-			// A new decoder handle may be generated once the sinkbin is removed. Reset only when nothing replaced it.
-			interfacePlayerPriv->gstPrivateContext->decoderHandleNotified = false;
 		}
 		g_clear_object(&ownedSinkbin);
 		g_clear_object(&ownedSource);
@@ -1820,6 +1834,11 @@ void InterfacePlayerRDK::TearDownStream(int type)
 	if (replaced)
 	{
 		MW_LOG_WARN("[RDKEMW-27866] TearDownStream: mediaType[%d] handles of replacement preserved (generation changed)", mediaType);
+	}
+	// The CC manager may hold the detached subtitle sink as its control handle; invalidate it before the sink is released.
+	if (detachedSubtitleSink)
+	{
+		PlayerCCManager::InvalidateHandleIfExists(detachedSubtitleSink);
 	}
 	g_clear_object(&detachedVideoSink);
 	g_clear_object(&detachedVideoDec);
@@ -3432,6 +3451,7 @@ static bool SendGstEventsForSource(InterfacePlayerPriv* priv, int mediaType, Gst
 	gst_media_stream* stream = &gstPrivateContext->stream[mediaType];
 	gboolean enableOverride = FALSE;
 	bool pendingSeek = false;
+	uint64_t resetAtStart = 0;
 	GstStreamOutputFormat format;
 	pthread_mutex_lock(&stream->sourceLock);
 	if (!source || stream->source != source || !stream->sourceConfigured)
@@ -3454,6 +3474,7 @@ static bool SendGstEventsForSource(InterfacePlayerPriv* priv, int mediaType, Gst
 	stream->pendingSeek = false;
 	stream->resetPosition = false;
 	format = stream->format;
+	resetAtStart = CurrentStreamReset(stream);
 	pthread_mutex_unlock(&stream->sourceLock);
 	MW_LOG_MIL("[RDKEMW-27866] SendGstEvents: sourceLock released before Gst calls mediaType[%d] source=%p pendingSeek=%d",
 			   mediaType, (void*)source, pendingSeek);
@@ -3570,16 +3591,23 @@ static bool SendGstEventsForSource(InterfacePlayerPriv* priv, int mediaType, Gst
 	}
 	pthread_mutex_lock(&stream->sourceLock);
 	bool sourceStillCurrent = (stream->source == source);
+	bool rearmed = false;
 	if (!sourceStillCurrent)
 	{
-		// The replacement has not received these events, so its first-buffer work stays pending.
-		stream->resetPosition = true;
-		stream->pendingSeek = stream->pendingSeek || pendingSeek;
+		// Re-arm the replacement's first-buffer work only if the requests still apply: no flush/reset has run since this
+		// call captured the stream (a newer reset already owns pendingSeek/resetPosition), and the replacement has not
+		// yet completed its own first buffer. Otherwise restoring them would trigger a stale seek or a duplicate first buffer.
+		if (CurrentStreamReset(stream) == resetAtStart && !stream->firstBufferProcessed)
+		{
+			stream->resetPosition = true;
+			stream->pendingSeek = stream->pendingSeek || pendingSeek;
+			rearmed = true;
+		}
 	}
 	pthread_mutex_unlock(&stream->sourceLock);
 	if (!sourceStillCurrent)
 	{
-		MW_LOG_WARN("[RDKEMW-27866] SendGstEvents: source %p replaced during event send for mediaType[%d], re-armed resetPosition and pendingSeek", source, mediaType);
+		MW_LOG_WARN("[RDKEMW-27866] SendGstEvents: source %p replaced during event send for mediaType[%d], re-armed=%d", source, mediaType, rearmed);
 	}
 	return true;
 }
@@ -4302,11 +4330,13 @@ bool InterfacePlayerRDK::SendHelper(int type, MediaSample&& sample, bool initFra
 		if (bPushBuffer)
 		{
 			pthread_mutex_lock(&stream->sourceLock);
-			bool sourceStillCurrent = stream->sourceConfigured && stream->source == source;
+			// A flush/reset that completed after this sample was captured makes it pre-seek data, so it must not enter
+			// the flushed pipeline. The check runs without holding sourceLock across the push itself.
+			bool sourceStillCurrent = stream->sourceConfigured && stream->source == source && CurrentStreamReset(stream) == resetGeneration;
 			pthread_mutex_unlock(&stream->sourceLock);
 			if (!sourceStillCurrent)
 			{
-				MW_LOG_WARN("[RDKEMW-27866] SendHelper: stale push rejected by source identity check for mediaType[%d] source=%p", mediaType, (void*)source);
+				MW_LOG_WARN("[RDKEMW-27866] SendHelper: stale push rejected (source identity or superseded reset) for mediaType[%d] source=%p", mediaType, (void*)source);
 				gst_buffer_unref(buffer);
 				bPushBuffer = false;
 				sourceReplaced = true;
@@ -4365,8 +4395,11 @@ bool InterfacePlayerRDK::SendHelper(int type, MediaSample&& sample, bool initFra
 				pthread_mutex_unlock(&stream->sourceLock);
 				if (!pushedSourceCurrent)
 				{
-					MW_LOG_WARN("[RDKEMW-27866] SendHelper: source replaced during push mediaType[%d] (ret=%s), state update skipped", mediaType, gst_flow_get_name(ret));
+					MW_LOG_WARN("[RDKEMW-27866] SendHelper: source replaced during push mediaType[%d] (ret=%s), state update skipped, sample not delivered", mediaType, gst_flow_get_name(ret));
 					sourceReplaced = true;
+					// The sample went to an obsolete appsrc, so it was not delivered to the current stream. Report that
+					// so callers can tell an aborted delivery from a successful one.
+					bPushBuffer = false;
 				}
 			}
 		}
@@ -6534,10 +6567,8 @@ void InterfacePlayerRDK::EndOfStreamReached(int mediaType, bool &shouldHaltBuffe
 			if ((interfacePlayerPriv->gstPrivateContext->stream[eGST_MEDIATYPE_AUDIO].eosReached) &&
 				(!interfacePlayerPriv->gstPrivateContext->stream[eGST_MEDIATYPE_SUBTITLE].eosReached))
 			{
-				if (GstPlayer_SignalEOS(interfacePlayerPriv->gstPrivateContext->stream[eGST_MEDIATYPE_SUBTITLE], PI_PLAYER_PROFILE_ACTIVE()))
-				{
-					interfacePlayerPriv->gstPrivateContext->stream[eGST_MEDIATYPE_SUBTITLE].eosReached = true;
-				}
+				// The flag is committed inside the helper, under sourceLock, against the source that received EOS.
+				GstPlayer_SignalEOS(interfacePlayerPriv->gstPrivateContext->stream[eGST_MEDIATYPE_SUBTITLE], PI_PLAYER_PROFILE_ACTIVE(), true);
 			}
 		}
 

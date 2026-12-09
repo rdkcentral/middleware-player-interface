@@ -543,6 +543,59 @@ TEST_F(InterfacePlayerTests, TearDownStream_VideoAndAudio_DoNotInvalidateCCHandl
 	mPlayerContext->subtitle_sink = nullptr;
 }
 
+TEST_F(InterfacePlayerTests, SendHelper_UnlockedPush_ReplacementDuringPushIsPreserved)
+{
+	GstElement oldSource = {.object = {.name = (gchar *)"oldappsrc"}};
+	GstElement replacementSource = {.object = {.name = (gchar *)"replacementappsrc"}};
+	gst_media_stream* stream = &mPlayerContext->stream[eGST_MEDIATYPE_VIDEO];
+	stream->format = GST_FORMAT_VIDEO_ES_H264;
+	stream->source = &oldSource;
+	stream->sourceConfigured = true;
+	stream->resetPosition = false; // not a first buffer: no first-buffer events or state commit expected
+	stream->firstBufferProcessed = true;
+
+	bool lockWasAvailableDuringPush = false;
+	EXPECT_CALL(*g_mockGStreamer, gst_app_src_push_buffer(GST_APP_SRC(&oldSource), _))
+		.WillOnce(::testing::Invoke([&](GstAppSrc*, GstBuffer* buffer) {
+			// The push must run without sourceLock held.
+			if (pthread_mutex_trylock(&stream->sourceLock) == 0)
+			{
+				lockWasAvailableDuringPush = true;
+				pthread_mutex_unlock(&stream->sourceLock);
+			}
+			// Teardown/replacement happens while the push is in flight.
+			pthread_mutex_lock(&stream->sourceLock);
+			stream->source = &replacementSource;
+			stream->sourceConfigured = true;
+			stream->resetPosition = true;        // replacement still owes its first-buffer work
+			stream->firstBufferProcessed = false;
+			pthread_mutex_unlock(&stream->sourceLock);
+			return GST_FLOW_OK;
+		}));
+
+	std::vector<uint8_t> payload(16, 0xAB);
+	MediaSample sample(std::move(payload), 0.0, 0.0, 0.0);
+	bool discontinuity = false;
+	bool notifyFirstBufferProcessed = false;
+	bool sendNewSegmentEvent = false;
+	bool resetTrickUTC = false;
+	bool firstBufferPushed = false;
+	bool delivered = mInterfaceGstPlayer->SendHelper(eGST_MEDIATYPE_VIDEO, std::move(sample), false, discontinuity,
+		notifyFirstBufferProcessed, sendNewSegmentEvent, resetTrickUTC, firstBufferPushed);
+
+	EXPECT_TRUE(lockWasAvailableDuringPush);
+	// The sample went to the obsolete appsrc, so the caller must see that it was not delivered.
+	EXPECT_FALSE(delivered);
+	// The replacement survives and its state is not modified by the old push.
+	EXPECT_EQ(stream->source, &replacementSource);
+	EXPECT_TRUE(stream->sourceConfigured);
+	EXPECT_TRUE(stream->resetPosition);
+	EXPECT_FALSE(stream->firstBufferProcessed);
+	stream->source = nullptr;
+	stream->sourceConfigured = false;
+	stream->resetPosition = false;
+}
+
 TEST_F(InterfacePlayerTests, GstStopTestTrue)
 {
 	mPlayerContext->syncControl.enable();
