@@ -341,9 +341,9 @@ void PlayerExternalsRdkInterface::SetHDMIStatus()
 	try { device::Manager::DeInitialize(); } catch (...) {}
     }
 
-    m_isHDCPEnabled = isHDCPEnabled;
+    m_isHDCPEnabled.store(isHDCPEnabled, std::memory_order_relaxed);
 
-    if(m_isHDCPEnabled) {
+    if(m_isHDCPEnabled.load(std::memory_order_relaxed)) {
         if(hdcpCurrentProtocol == dsHDCP_VERSION_2X) {
             m_hdcpCurrentProtocol.store(hdcpCurrentProtocol);
         }

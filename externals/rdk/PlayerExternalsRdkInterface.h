@@ -179,7 +179,7 @@ class PlayerExternalsRdkInterface : public PlayerExternalsInterfaceBase
 
         void setHdcpProtocol(dsHdcpProtocolVersion_t t_protocol);
 
-        void SetHDCPEnabled(bool enabled) { m_isHDCPEnabled = enabled; }
+        void SetHDCPEnabled(bool enabled) { m_isHDCPEnabled.store(enabled, std::memory_order_relaxed); }
 
         void SetUseFireBoltSDK(bool t_use_firebolt_sdk) override;
 
