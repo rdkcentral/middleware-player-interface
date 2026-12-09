@@ -29,6 +29,7 @@
 #include <stddef.h>
 #include <string.h>
 #include <functional>
+#include <atomic>
 
 #include <gst/gst.h>
 
@@ -41,7 +42,7 @@
 class PlayerExternalsInterfaceBase
 {
     protected:
-        bool m_isHDCPEnabled;
+        std::atomic<bool> m_isHDCPEnabled;
         int m_displayWidth;
         int m_displayHeight;
 
@@ -54,6 +55,27 @@ class PlayerExternalsInterfaceBase
     public:
 
         PlayerExternalsInterfaceBase():m_isHDCPEnabled(false),m_displayWidth(0),m_displayHeight(0),m_sourceWidth(0),m_sourceHeight(0),m_gstElement(nullptr){}
+        PlayerExternalsInterfaceBase(const PlayerExternalsInterfaceBase& other)
+            : m_isHDCPEnabled(other.m_isHDCPEnabled.load(std::memory_order_relaxed)),
+              m_displayWidth(other.m_displayWidth),
+              m_displayHeight(other.m_displayHeight),
+              m_sourceWidth(other.m_sourceWidth),
+              m_sourceHeight(other.m_sourceHeight),
+              m_gstElement(other.m_gstElement) {}
+
+        PlayerExternalsInterfaceBase& operator=(const PlayerExternalsInterfaceBase& other)
+        {
+            if (this != &other)
+            {
+                m_isHDCPEnabled.store(other.m_isHDCPEnabled.load(std::memory_order_relaxed), std::memory_order_relaxed);
+                m_displayWidth = other.m_displayWidth;
+                m_displayHeight = other.m_displayHeight;
+                m_sourceWidth = other.m_sourceWidth;
+                m_sourceHeight = other.m_sourceHeight;
+                m_gstElement = other.m_gstElement;
+            }
+            return *this;
+        }
 
         virtual void Initialize() = 0;
         /**

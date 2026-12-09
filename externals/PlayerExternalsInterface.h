@@ -92,7 +92,7 @@ class FakePlayerExternalsInterface : public PlayerExternalsInterfaceBase
          *
          * @return bool True if HDCP is enabled, false otherwise.
          */
-        bool isHDCPEnabled() const { return m_isHDCPEnabled; }
+        bool isHDCPEnabled() const { return m_isHDCPEnabled.load(std::memory_order_relaxed); }
         
         /**
          * @brief Get the associated GstElement pointer.
@@ -146,7 +146,7 @@ class FakePlayerExternalsInterface : public PlayerExternalsInterfaceBase
          *
          * @param enabled True to enable HDCP, false to disable.
          */
-        void setHDCPEnabled(bool enabled) { m_isHDCPEnabled = enabled; }
+        void setHDCPEnabled(bool enabled) { m_isHDCPEnabled.store(enabled, std::memory_order_relaxed); }
     
         /**
          * @brief Set the GstElement pointer (for fake/test purposes).
@@ -174,7 +174,7 @@ class FakePlayerExternalsInterface : public PlayerExternalsInterfaceBase
          */
         void SetHDMIStatus() override{
             m_hdcpCurrentProtocol = PLAYER_dsHDCP_VERSION_1X;
-            m_isHDCPEnabled = true;
+            m_isHDCPEnabled.store(true, std::memory_order_relaxed);
         }
         
         /**
