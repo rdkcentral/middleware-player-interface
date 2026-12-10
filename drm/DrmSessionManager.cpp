@@ -118,16 +118,6 @@ void DrmSessionManager::clearSessionData()
 	{
 		if (drmSessionContexts != NULL)
 		{
-			std::lock_guard<std::mutex> sessionLock(drmSessionContexts[i].sessionMutex);
-			if (drmSessionContexts[i].drmSession != NULL)
-			{
-				/* DELIA-70726 fix: block until any in-flight decrypt() on this session
-				 * (called from a GStreamer pipeline thread via a cached raw pointer)
-				 * has completed, before freeing the object. */
-				drmSessionContexts[i].drmSession->PrepareForDestruction();
-				MW_SAFE_DELETE(drmSessionContexts[i].drmSession);
-			}
-			drmSessionContexts[i] = DrmSessionContext();
 			{
 				std::lock_guard<std::mutex> sessionLock(drmSessionContexts[i].sessionMutex);
 				if (drmSessionContexts[i].drmSession != NULL)
