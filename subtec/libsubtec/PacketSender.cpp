@@ -189,10 +189,12 @@ void PacketSender::SendPacket(PacketPtr && packet)
         return;
     }
 
-    uint32_t type = packet->getType();
-    std::string typeString = Packet::getTypeString(type);
-    MW_LOG_TRACE("PacketSender:  queue size %zu type %s:%d counter:%d",
-        mPacketQueue.size(), typeString.c_str(), type, packet->getCounter());
+    if (PlayerLogManager::mwLoglevel <= mLOGLEVEL_TRACE) {
+        uint32_t type = packet->getType();
+        std::string typeString = Packet::getTypeString(type);
+        MW_LOG_TRACE("PacketSender:  queue size %zu type %s:%d counter:%d",
+            mPacketQueue.size(), typeString.c_str(), type, packet->getCounter());
+    }
 
     mPacketQueue.push(std::move(packet));
     packetQueueStates().addBytes(this, packetSize);
