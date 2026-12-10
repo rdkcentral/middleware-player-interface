@@ -4371,9 +4371,9 @@ bool InterfacePlayerRDK::SendHelper(int type, MediaSample&& sample, bool initFra
 
 				pthread_mutex_lock(&stream->sourceLock);
 				// Only update state if the pushed-to source is still the current source.
-				bool pushedSourceCurrent = stream->sourceConfigured && stream->source == source;
-				// A reset that ran while this push was in flight invalidates its first-buffer state, so it is not committed.
 				bool resetStillCurrent = (CurrentStreamReset(stream) == resetGeneration);
+				// A reset or source replacement invalidates delivery and first-buffer state.
+				bool pushedSourceCurrent = stream->sourceConfigured && stream->source == source && resetStillCurrent;
 				if (!resetStillCurrent)
 				{
 					MW_LOG_WARN("SendHelper: reset during push for mediaType[%d], first-buffer state not committed", mediaType);
