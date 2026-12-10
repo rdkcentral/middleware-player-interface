@@ -155,13 +155,17 @@ bool DrmSessionManager::waitForKeyReady(DrmSession *session, uint32_t timeoutMs,
 			aborted = true;
 			return false;
 		}
-		const uint32_t sliceMs = std::min(remainingMs, DRM_KEY_WAIT_SLICE_MS);
+		/* Handle indefinite waits (timeoutMs == 0) with finite slices to allow teardown checks */
+		const uint32_t sliceMs = (timeoutMs == 0) ? DRM_KEY_WAIT_SLICE_MS : std::min(remainingMs, DRM_KEY_WAIT_SLICE_MS);
 		if (session->waitForState(KEY_READY, sliceMs))
 		{
 			return true;
 		}
-		remainingMs -= sliceMs;
-	} while ((remainingMs > 0) && (session->getState() <= KEY_READY));
+		if (timeoutMs != 0)
+		{
+			remainingMs -= sliceMs;
+		}
+	} while (((timeoutMs == 0) || (remainingMs > 0)) && (session->getState() <= KEY_READY));
 	/* Teardown may have started during the last slice or alongside a key error */
 	aborted = (mSessionTeardownCount.load() > 0);
 	return false;
@@ -648,8 +652,9 @@ DrmSession* DrmSessionManager::createDrmSession(int &responseCode, int &err, std
 	if (code != KEY_READY)
 	{
 		MW_LOG_WARN(" Unable to get Ready Status DrmSession : Key State %d ", code);
+		/* A forced clear during license acquisition is not a key failure; keep the cached key usable */
 		std::lock_guard<std::mutex> guard(cachedKeyMutex);
-		if (cachedKeyIDs)
+		if (cachedKeyIDs && (err != MW_DRM_SELF_ABORT))
 		{
 			cachedKeyIDs[selectedSlot].isFailedKeyEntries = true;
 		}
@@ -668,7 +673,10 @@ DrmSession* DrmSessionManager::createDrmSession(int &responseCode, int &err, std
 		{
 			// Validation failed as current keyId is marked as failed
 			std::lock_guard<std::mutex> guard(cachedKeyMutex);
-			cachedKeyIDs[selectedSlot].isFailedKeyEntries = true;
+			if (cachedKeyIDs && (err != MW_DRM_SELF_ABORT))
+			{
+				cachedKeyIDs[selectedSlot].isFailedKeyEntries = true;
+			}
 			MW_LOG_WARN("ValidateMultiKeySlot failed for slot %d", selectedSlot);
 			return nullptr;
 		}
