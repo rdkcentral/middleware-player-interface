@@ -111,6 +111,8 @@ struct MediaCodecInfo
 		{
 			uint16_t mWidth;
 			uint16_t mHeight;
+			uint32_t mFrameRateNumerator;
+			uint32_t mFrameRateDenominator;
 		} video;
 	} mInfo;
 

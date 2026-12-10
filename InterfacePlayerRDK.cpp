@@ -6201,6 +6201,15 @@ void InterfacePlayerRDK::SetStreamCaps(GstMediaType type, MediaCodecInfo&& codec
 									"pixel-aspect-ratio", GST_TYPE_FRACTION, 1, 1,
 									NULL);
 			}
+			if (codecInfo.mInfo.video.mFrameRateNumerator > 0 &&
+                codecInfo.mInfo.video.mFrameRateDenominator > 0)
+            {
+                gst_caps_set_simple(caps,
+                                    "framerate", GST_TYPE_FRACTION,
+                                    static_cast<gint>(codecInfo.mInfo.video.mFrameRateNumerator),
+                                    static_cast<gint>(codecInfo.mInfo.video.mFrameRateDenominator),
+                                    NULL);
+            }
 		}
 		else if (type == eGST_MEDIATYPE_AUDIO)
 		{
