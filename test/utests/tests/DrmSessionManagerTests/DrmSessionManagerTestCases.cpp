@@ -1707,6 +1707,36 @@ TEST_F(DrmSessionManagerTeardownTests, InitializeDrmSession_ClearedSlot_ReturnsE
 }
 
 /**
+ * @brief A forced clear landing between slot lookup and initialization aborts createDrmSession()
+ *        but must not mark the retained cached key as failed.
+ */
+TEST_F(DrmSessionManagerTeardownTests, CreateDrmSession_ClearedBeforeInit_DoesNotMarkKeyFailed)
+{
+	struct StubCallbacks : public DrmCallbacks
+	{
+		void Individualization(const std::string &) override {}
+		void LicenseRenewal(DrmHelperPtr, void *) override {}
+	} callbacks;
+
+	mWaitState.state = KEY_INIT;
+	InstallPendingSession();
+	mDrmSessionManager->RegisterHandleContentProtectionCb(
+		[this](DrmHelperPtr, int, const std::vector<uint8_t> &, int) -> std::string
+		{
+			mDrmSessionManager->clearDrmSession(true);
+			return std::string();
+		});
+
+	int responseCode = 0;
+	int err = 0;
+	DrmSession *session = mDrmSessionManager->createDrmSession(responseCode, err, mHelper, &callbacks, 0, nullptr);
+
+	EXPECT_EQ(session, nullptr);
+	EXPECT_EQ(err, MW_DRM_SELF_ABORT);
+	EXPECT_FALSE(mDrmSessionManager->getFailedKeyIdStatus(0)) << "Stop interrupting init must not mark the key as failed";
+}
+
+/**
  * @brief clearSessionData() deletes every session and resets slot data and cached key IDs.
  */
 TEST_F(DrmSessionManagerTeardownTests, ClearSessionData_ResetsAllSlots)

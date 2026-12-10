@@ -578,8 +578,9 @@ DrmSession* DrmSessionManager::createDrmSession(int &responseCode, int &err, std
 	if (code != KEY_INIT)
 	{
 		MW_LOG_WARN(" Unable to initialize DrmSession : Key State %d, err code: %d", code, err);
+		/* A Stop-induced self-abort is not a key failure; keep the cached key usable */
 		std::lock_guard<std::mutex> guard(cachedKeyMutex);
-		if (cachedKeyIDs)
+		if (cachedKeyIDs && (err != MW_DRM_SELF_ABORT))
 		{
 			cachedKeyIDs[selectedSlot].isFailedKeyEntries = true;
 		}

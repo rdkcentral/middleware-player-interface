@@ -90,7 +90,7 @@ class OCDMSessionAdapter : public DrmSession
 protected:
 	std::mutex decryptMutex;
 
-	KeyState m_eKeyState;
+	std::atomic<KeyState> m_eKeyState;
 
 	OpenCDMSession* m_pOpenCDMSession;
 #ifdef USE_THUNDER_OCDM_API_0_2
