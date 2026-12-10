@@ -35,6 +35,7 @@ include_directories(SYSTEM ${UTESTS_ROOT}/mocks)
 set(TEST_SOURCES
 	PlayerDirectRialtoCCManagerTests.cpp
 	PlayerDirectRialtoCCManagerTestCases.cpp
+	PlayerCCManagerBaseCoverageTests.cpp
 	PlayerDirectRialtoCCManagerBaseStubs.cpp)
 
 set(PLAYER_SOURCES
