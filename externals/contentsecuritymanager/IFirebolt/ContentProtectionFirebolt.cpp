@@ -22,8 +22,7 @@
 #include "_base64.h"
 #include "PlayerJsonObject.h"
 #include "PlayerLogManager.h"
-#include "contentprotection.h"
-#include "fireboltaamp.h"
+#include "firebolt/entos/firebolt.h"
 #include "FireboltInterface.h"
 
 #include <unistd.h>
@@ -96,7 +95,7 @@ ContentProtectionFirebolt::~ContentProtectionFirebolt()
 // TODO- Yet to test Watermark Events as ContentProtection Thunder Plugin have issues.
 void ContentProtectionFirebolt::SubscribeEvents()
 {
-	auto result =  Firebolt::IFireboltAampAccessor::Instance().ContentProtectionInterface().subscribeOnWatermarkStatusChanged(
+	auto result =  Firebolt::EntOs::IFireboltAccessor::Instance().ContentProtectionInterface().subscribeOnWatermarkStatusChanged(
 			[this](const auto& status)
 			{
 				HandleWatermarkEvent(status.sessionId, status.status, status.appId);
@@ -117,7 +116,7 @@ void ContentProtectionFirebolt::UnSubscribeEvents()
 {
 	MW_LOG_INFO("Unsubscribing from Firebolt Content Protection events %lld", mSubscriptionId);
 	auto result =
-		Firebolt::IFireboltAampAccessor::Instance().ContentProtectionInterface().unsubscribe(mSubscriptionId);
+		Firebolt::EntOs::IFireboltAccessor::Instance().ContentProtectionInterface().unsubscribe(mSubscriptionId);
 	if (result.error() != Firebolt::Error::None)
 	{
 		MW_LOG_ERR("Failed to Unsubscribe to watermark events: %d", static_cast<int>(result.error()));
@@ -144,9 +143,9 @@ void ContentProtectionFirebolt::HandleWatermarkEvent(const std::string& sessionI
 		std::lock_guard<std::mutex> lock(mFireboltInitMutex);
 		if (ContentSecurityManager::SendWatermarkSessionEvent_CB)
 		{
-			MW_LOG_INFO("ContentSecurityManager SendWatermarkSessionEvent_CB invoked | sessionId=%s reasonCode =%d appId=%s",
+			MW_LOG_INFO("[SessionIdString] Firebolt forwarding watermark callback | sessionId='%s' reasonCode=%d appId=%s",
             sessionId.c_str(), reasonCode, appId.c_str());
-			ContentSecurityManager::SendWatermarkSessionEvent_CB(std::stoi(sessionId), reasonCode, appId);
+			ContentSecurityManager::SendWatermarkSessionEvent_CB(sessionId, reasonCode, appId);
 		}
 	}
 }
@@ -157,7 +156,7 @@ void ContentProtectionFirebolt::Initialize()
 	m_pFireboltInterface = FireboltInterface::GetInstance();
 	mInitialized = true;
 	/* hide watermarking at startup */
-	int64_t sessionId = 0;
+	const std::string sessionId = "0";
 	ShowWatermark(false, sessionId);
 	/* CP Thunder Plugin doesnt allow invalid sessionId like 0 as in Thunder, hence not calling CloseDrmSession */
 	//CloseDrmSession(sessionId);
@@ -168,7 +167,7 @@ void ContentProtectionFirebolt::DeInitialize()
 {
 	/* SessionID is not used internally in CP Thunder Plugin for ShowWatermark.
 	   However Native SDK requires it to be sent. Keeping it dummy*/
-	ShowWatermark(false, 0);
+	ShowWatermark(false, "0");
 	UnSubscribeEvents();
 	mInitialized = false;
 	m_pFireboltInterface = nullptr;
@@ -234,7 +233,7 @@ bool ContentProtectionFirebolt::AcquireLicenseOpenOrUpdate( std::string clientId
 	param.add("contentAspectDimensions", aspectDimensions);
 	param.add("mediaUsage", mediaUsageStr);
 
-	int64_t sessionId;
+	std::string sessionId;
 	if (session.isSessionValid())
 	{
 		// If sessionId is present, we are trying to acquire a new license within the same session
@@ -465,7 +464,7 @@ bool ContentProtectionFirebolt::AcquireLicenseOpenOrUpdate( std::string clientId
 	return ret;
 }
 
-void ContentProtectionFirebolt::CloseDrmSession(int64_t sessionId)
+void ContentProtectionFirebolt::CloseDrmSession(const std::string& sessionId)
 {
 	PI_PROFILE_SCOPE("drm_session_close");
 	// Check if Firebolt is active before proceeding
@@ -476,20 +475,20 @@ void ContentProtectionFirebolt::CloseDrmSession(int64_t sessionId)
 	}
 	std::lock_guard<std::mutex> lock(mContentProtectionMutex);
 	// Call the closeDrmSession method from the interface
-	auto result = Firebolt::IFireboltAampAccessor::Instance().ContentProtectionInterface().closeDrmSession(std::to_string(sessionId));
+	auto result = Firebolt::EntOs::IFireboltAccessor::Instance().ContentProtectionInterface().closeDrmSession(sessionId);
 	// Check for errors
 	if (result.error() == Firebolt::Error::None)
 	{
 		// No error, session was closed successfully
-		MW_LOG_INFO("Drm session closed successfully for sessionId: %" PRId64 "", sessionId);
+		MW_LOG_INFO("[SessionIdString] Firebolt DRM session closed sessionId='%s'", sessionId.c_str());
 	}
 	else
 	{
 		// An error occurred, log the error
-		MW_LOG_ERR("CloseDrmSession: failed for sessionID: %" PRId64 " Firebolt Error: \"%d\"", sessionId, static_cast<int>(result.error()));
+		MW_LOG_ERR("CloseDrmSession: failed for sessionID: %s Firebolt Error: \"%d\"", sessionId.c_str(), static_cast<int>(result.error()));
 	}
 }
-bool ContentProtectionFirebolt::SetDrmSessionState(int64_t sessionId, bool active)
+bool ContentProtectionFirebolt::SetDrmSessionState(const std::string& sessionId, bool active)
 {
 	bool ret = false;
 	Firebolt::Error error = Firebolt::Error::None;
@@ -499,36 +498,36 @@ bool ContentProtectionFirebolt::SetDrmSessionState(int64_t sessionId, bool activ
 		MW_LOG_ERR("Firebolt is not active (or) channel couldn't be opened");
 		return ret;
 	}
-	Firebolt::ContentProtection::SessionState sessionState;
+	Firebolt::EntOs::ContentProtection::SessionState sessionState;
 	if (active)
 	{
-		sessionState = Firebolt::ContentProtection::SessionState::ACTIVE;
+		sessionState = Firebolt::EntOs::ContentProtection::SessionState::ACTIVE;
 	}
 	else
 	{
-		sessionState = Firebolt::ContentProtection::SessionState::INACTIVE;
+		sessionState = Firebolt::EntOs::ContentProtection::SessionState::INACTIVE;
 	}
 	std::lock_guard<std::mutex> lock(mContentProtectionMutex);
 	// Call the setDrmSessionState method from the interface
-	auto result = Firebolt::IFireboltAampAccessor::Instance().ContentProtectionInterface().setDrmSessionState(std::to_string(sessionId), sessionState);
+	auto result = Firebolt::EntOs::IFireboltAccessor::Instance().ContentProtectionInterface().setDrmSessionState(sessionId, sessionState);
 	// Check for errors
 	if (result.error() == Firebolt::Error::None)
 	{
 		// No error, state was set successfully
-		MW_LOG_INFO("DRM session state set to %d for sessionId: %" PRId64 "", active, sessionId);
+		MW_LOG_INFO("[SessionIdString] Firebolt DRM session state active=%d sessionId='%s'", active, sessionId.c_str());
 		ret = true;
 	}
 	else
 	{
 		// An error occurred, log the error
-		MW_LOG_ERR("DRM session state failed to set to %d for sessionId: %" PRId64 ", Firebolt Error: \"%d\"", static_cast<int>(sessionState), sessionId, static_cast<int>(result.error()));
+		MW_LOG_ERR("DRM session state failed to set to %d for sessionId: %s, Firebolt Error: \"%d\"", static_cast<int>(sessionState), sessionId.c_str(), static_cast<int>(result.error()));
 	}
 	return ret;
 }
 /**
  * @brief To set Playback Speed State to SecManager
  */
-bool ContentProtectionFirebolt::SetPlaybackPosition(int64_t sessionId, float speed, int32_t position)
+bool ContentProtectionFirebolt::SetPlaybackPosition(const std::string& sessionId, float speed, int32_t position)
 {
 	bool ret = false;
 	// Check if Firebolt is active before proceeding
@@ -539,25 +538,25 @@ bool ContentProtectionFirebolt::SetPlaybackPosition(int64_t sessionId, float spe
 	}
 	std::lock_guard<std::mutex> lock(mContentProtectionMutex);
 	// Call the setPlaybackPosition method from the interface
-	auto result = Firebolt::IFireboltAampAccessor::Instance().ContentProtectionInterface().setPlaybackPosition(std::to_string(sessionId), speed, position);
+	auto result = Firebolt::EntOs::IFireboltAccessor::Instance().ContentProtectionInterface().setPlaybackPosition(sessionId, speed, position);
 	// Check for errors
 	if (result.error() == Firebolt::Error::None)
 	{
 		// No error, playback position was set successfully
-		MW_LOG_INFO("SetPlaybackPosition set successfully for sessionId: %" PRId64 " at position %d with speed %.2f", sessionId, position, speed);
+		MW_LOG_INFO("[SessionIdString] Firebolt SetPlaybackPosition sessionId='%s' position=%d speed=%.2f", sessionId.c_str(), position, speed);
 		ret = true;
 	}
 	else
 	{
 		// An error occurred, log the error
-		MW_LOG_ERR("SetPlaybackPosition failed to set for ID: %" PRId64 " Firebolt Error: \"%d\"", sessionId, static_cast<int>(result.error()));
+		MW_LOG_ERR("SetPlaybackPosition failed to set for ID: %s Firebolt Error: \"%d\"", sessionId.c_str(), static_cast<int>(result.error()));
 	}
 	return ret;
 }
 /**
  * @brief Show watermark image
  */
-void ContentProtectionFirebolt::ShowWatermark(bool show, int64_t sessionId)
+void ContentProtectionFirebolt::ShowWatermark(bool show, const std::string& sessionId)
 {
 	// Check if Firebolt is active before proceeding
 	if (!IsActive()) {
@@ -567,7 +566,8 @@ void ContentProtectionFirebolt::ShowWatermark(bool show, int64_t sessionId)
 
 	std::lock_guard<std::mutex> lock(mContentProtectionMutex);
 	// Call the showWatermark method from the interface
-	auto result = Firebolt::IFireboltAampAccessor::Instance().ContentProtectionInterface().showWatermark(std::to_string(sessionId), show, 0);
+	MW_LOG_DEBUG("[SessionIdString] Firebolt showWatermark sessionId='%s' show=%d", sessionId.c_str(), show);
+	auto result = Firebolt::EntOs::IFireboltAccessor::Instance().ContentProtectionInterface().showWatermark(sessionId, show, 0);
 	// Check for errors
 	if (result.error() == Firebolt::Error::None) {
 		// No error, watermark visibility was successfully set
@@ -577,27 +577,27 @@ void ContentProtectionFirebolt::ShowWatermark(bool show, int64_t sessionId)
 		MW_LOG_ERR("showWatermark failed. Firebolt Error: \"%d\"", static_cast<int>(result.error()));
 	}
 }
-static Firebolt::ContentProtection::KeySystem convertStringToKeySystem(const std::string& keySystemStr)
+static Firebolt::EntOs::ContentProtection::KeySystem convertStringToKeySystem(const std::string& keySystemStr)
 {
 	if (keySystemStr.find("widevine") != std::string::npos)
 	{
-		return Firebolt::ContentProtection::KeySystem::WIDEVINE;
+		return Firebolt::EntOs::ContentProtection::KeySystem::WIDEVINE;
 	}
 	else if (keySystemStr.find("playready") != std::string::npos)
 	{
-		return Firebolt::ContentProtection::KeySystem::PLAYREADY;
+		return Firebolt::EntOs::ContentProtection::KeySystem::PLAYREADY;
 	}
 	else if (keySystemStr.find("clearkey") != std::string::npos)
 	{
-		return Firebolt::ContentProtection::KeySystem::CLEARKEY;
+		return Firebolt::EntOs::ContentProtection::KeySystem::CLEARKEY;
 	}
 	else
 	{
 		MW_LOG_ERR("Unknown KeySystem string: %s returning to default", keySystemStr.c_str());
-		return Firebolt::ContentProtection::KeySystem::WIDEVINE; // safest fallback default
+		return Firebolt::EntOs::ContentProtection::KeySystem::WIDEVINE; // safest fallback default
 	}
 }
-bool ContentProtectionFirebolt::OpenDrmSession(std::string& clientId, std::string appId, std::string keySystem, std::string licenseRequest, std::string initData, int64_t &sessionId, int32_t &errorCode, std::string &response)
+bool ContentProtectionFirebolt::OpenDrmSession(std::string& clientId, std::string appId, std::string keySystem, std::string licenseRequest, std::string initData, std::string &sessionId, int32_t &errorCode, std::string &response)
 {
 	bool ret = false;
 	// Check if the system is active before proceeding
@@ -605,31 +605,25 @@ bool ContentProtectionFirebolt::OpenDrmSession(std::string& clientId, std::strin
 		MW_LOG_ERR("Firebolt is not active (or) channel couldn't be opened");
 		return false; // Return false if system is not active
 	}
-//	Firebolt::ContentProtection::DRMSession drmSession;
-	auto drmSession = Firebolt::IFireboltAampAccessor::Instance()
+//	Firebolt::EntOs::ContentProtection::DRMSession drmSession;
+	auto drmSession = Firebolt::EntOs::IFireboltAccessor::Instance()
 		.ContentProtectionInterface()
 		.openDrmSession(clientId, appId, convertStringToKeySystem(keySystem),
 				licenseRequest, initData);
 	if (drmSession)
 	{
 		MW_LOG_WARN("DRM session opened successfully with sessionId: '%s' with Response %s", drmSession->sessionId.c_str(), drmSession->openSessionResponse.c_str());
-		try
+		if (!drmSession->sessionId.empty())
 		{
-			sessionId = std::stoll(drmSession->sessionId);
+			sessionId = drmSession->sessionId;
+			MW_LOG_DEBUG("[SessionIdString] Firebolt openDrmSession preserved string sessionId='%s'", sessionId.c_str());
 			response = drmSession->openSessionResponse;
 			ret = true;
 		}
-		catch (const std::exception& e)
+		else
 		{
-			/*
-			 * Malformed sessionId in a transport-level successful response. Without a
-			 * usable ID the session lifetime cannot be managed client-side, and building
-			 * a session object from an uninitialized ID would poison the retry loop with
-			 * a bogus updateDrmSession target. Drop the payload so the caller treats this
-			 * as a failed call and fails cleanly instead of crashing on the exception.
-			 */
 			errorCode = static_cast<int>(Firebolt::Error::General);
-			MW_LOG_ERR("openDrmSession: malformed sessionId '%s': %s", drmSession->sessionId.c_str(), e.what());
+			MW_LOG_ERR("openDrmSession: empty sessionId in successful response");
 		}
 	}
 	else
@@ -639,7 +633,7 @@ bool ContentProtectionFirebolt::OpenDrmSession(std::string& clientId, std::strin
 	}
 	return ret;
 }
-bool ContentProtectionFirebolt::UpdateDrmSession(int64_t sessionId, int32_t &errorCode, std::string licenseRequest, std::string initData, std::string &response)
+bool ContentProtectionFirebolt::UpdateDrmSession(const std::string& sessionId, int32_t &errorCode, std::string licenseRequest, std::string initData, std::string &response)
 {
 	bool ret = false;
 	// Check if the system is active before proceeding
@@ -648,13 +642,14 @@ bool ContentProtectionFirebolt::UpdateDrmSession(int64_t sessionId, int32_t &err
 		return false; // Return false if system is not active
 	}
 
-	auto drmSession =  Firebolt::IFireboltAampAccessor::Instance()
+	MW_LOG_DEBUG("[SessionIdString] Firebolt updateDrmSession request sessionId='%s' type=string", sessionId.c_str());
+	auto drmSession =  Firebolt::EntOs::IFireboltAccessor::Instance()
 		.ContentProtectionInterface()
-		.updateDrmSession(std::to_string(sessionId),
+		.updateDrmSession(sessionId,
 				licenseRequest, initData);
 	if(drmSession)
 	{
-		MW_LOG_INFO("DRM session updated successfully for sessionId: %" PRId64 " with Response %s", sessionId, drmSession.value().c_str());
+		MW_LOG_INFO("DRM session updated successfully for sessionId: %s with Response %s", sessionId.c_str(), drmSession.value().c_str());
 		response = drmSession.value();
 		/*
 		 * Newer ContentProtection versions wrap the update payload as a JSON
