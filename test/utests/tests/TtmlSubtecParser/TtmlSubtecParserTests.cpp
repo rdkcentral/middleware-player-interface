@@ -1685,4 +1685,153 @@ TEST(TtmlSubtecParserTest, UpdateTimestampWithLargePositivePosition) {
     }
 
     std::cout << "Exiting UpdateTimestampWithLargePositivePosition" << std::endl;
+}
+
+/**
+ * @brief Test processData with undersized mdat box (real implementation)
+ *
+ * This test invokes the REAL processData implementation to verify proper
+ * rejection of truncated ISO BMFF fragments with undersized mdat boxes.
+ * This exercises the new fragment-rejection path added in PLI-384.
+ *
+ * **Test Group ID:** Integration: 02@n
+ * **Test Case ID:** 100@n
+ * **Priority:** High@n
+ *
+ * **Pre-Conditions:** None@n
+ * **Dependencies:** Real processData implementation@n
+ * **User Interaction:** None@n
+ *
+ * **Test Procedure:**@n
+ * | Variation / Step | Description | Test Data | Expected Result | Notes |
+ * | :----: | --------- | ---------- |-------------- | ----- |
+ * | 01 | processData called with undersized mdat box | Truncated ISO BMFF data | Returns false, fragment rejected | Should Pass |
+ */
+TEST(TtmlSubtecParserTest, ProcessDataUndersizedMdatBox) {
+    std::cout << "Entering ProcessDataUndersizedMdatBox" << std::endl;
+
+    // Create a minimal non-mocked parser to use real processData
+    TtmlSubtecParser parser(eSUB_TYPE_TTML, 1920, 1080);
+    parser.initialize(0.0, 0);
+    parser.setLinearContent(false);
+
+    // Create a minimal undersized ISO BMFF fragment
+    // ftyp box (8 + 4 = 12 bytes) + mdat box header (8 bytes) but undersized payload
+    uint8_t truncatedFragment[] = {
+        // ftyp box: size=20 (8 header + 12 data), type='ftyp'
+        0x00, 0x00, 0x00, 0x14, 'f', 't', 'y', 'p',
+        0x69, 0x73, 0x6f, 0x6d, 0x00, 0x00, 0x00, 0x00,
+        0x69, 0x73, 0x6f, 0x6d,
+        // mdat box: size=1024 but only 4 bytes provided (header only)
+        0x00, 0x00, 0x04, 0x00, 'm', 'd', 'a', 't'
+    };
+
+    bool result = parser.processData((const char*)truncatedFragment, sizeof(truncatedFragment), 0.0, 1.0);
+
+    std::cout << "processData returned: " << std::boolalpha << result << std::endl;
+
+    // Should reject undersized fragment
+    EXPECT_FALSE(result);
+    std::cout << "Passed undersized mdat rejection" << std::endl;
+
+    std::cout << "Exiting ProcessDataUndersizedMdatBox" << std::endl;
+}
+
+/**
+ * @brief Test processData with truncated mdat payload (real implementation)
+ *
+ * This test verifies rejection of fragments where mdat box declares large
+ * payload size but provides truncated data. This tests the bounds check
+ * in parseMdatBox.
+ *
+ * **Test Group ID:** Integration: 02@n
+ * **Test Case ID:** 101@n
+ * **Priority:** High@n
+ *
+ * **Pre-Conditions:** None@n
+ * **Dependencies:** Real processData implementation@n
+ * **User Interaction:** None@n
+ *
+ * **Test Procedure:**@n
+ * | Variation / Step | Description | Test Data | Expected Result | Notes |
+ * | :----: | --------- | ---------- |-------------- | ----- |
+ * | 01 | processData with truncated payload | mdat declares 500 bytes, provides 50 | Returns false, fragment rejected | Should Pass |
+ */
+TEST(TtmlSubtecParserTest, ProcessDataTruncatedMdatPayload) {
+    std::cout << "Entering ProcessDataTruncatedMdatPayload" << std::endl;
+
+    TtmlSubtecParser parser(eSUB_TYPE_TTML, 1920, 1080);
+    ASSERT_TRUE(parser.init(0.0, 0));
+    parser.isLinear(false);
+
+    // free box + mdat box with declared size > actual data
+    uint8_t truncatedPayload[] = {
+        // free box
+        0x00, 0x00, 0x00, 0x14, 'f', 'r', 'e', 'e',
+        0x69, 0x73, 0x6f, 0x6d, 0x00, 0x00, 0x00, 0x00,
+        0x69, 0x73, 0x6f, 0x6d,
+        // mdat box: declares 500 bytes but only 20 provided after header
+        0x00, 0x00, 0x01, 0xf4, 'm', 'd', 'a', 't',
+        'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l'
+    };
+
+    bool result = parser.processData((const char*)truncatedPayload, sizeof(truncatedPayload), 0.0, 1.0);
+
+    std::cout << "processData returned: " << std::boolalpha << result << std::endl;
+
+    // Should reject truncated payload
+    EXPECT_FALSE(result);
+    std::cout << "Passed truncated payload rejection" << std::endl;
+
+    std::cout << "Exiting ProcessDataTruncatedMdatPayload" << std::endl;
+}
+
+/**
+ * @brief Test processData with valid mdat fragment (real implementation)
+ *
+ * This test verifies that valid fragments with properly formatted mdat boxes
+ * are accepted and processed correctly by the real implementation.
+ * This is a positive test case to ensure valid paths still work.
+ *
+ * **Test Group ID:** Integration: 02@n
+ * **Test Case ID:** 102@n
+ * **Priority:** High@n
+ *
+ * **Pre-Conditions:** None@n
+ * **Dependencies:** Real processData implementation@n
+ * **User Interaction:** None@n
+ *
+ * **Test Procedure:**@n
+ * | Variation / Step | Description | Test Data | Expected Result | Notes |
+ * | :----: | --------- | ---------- |-------------- | ----- |
+ * | 01 | processData with valid fragment | Proper ISO BMFF with valid mdat | Returns true, fragment accepted | Should Pass |
+ */
+TEST(TtmlSubtecParserTest, ProcessDataValidMdatFragment) {
+    std::cout << "Entering ProcessDataValidMdatFragment" << std::endl;
+
+    TtmlSubtecParser parser(eSUB_TYPE_TTML, 1920, 1080);
+    ASSERT_TRUE(parser.init(0.0, 0));
+    parser.isLinear(false);
+
+    // Create a minimal valid ISO BMFF fragment with proper mdat box
+    // free box + mdat box with matching payload size
+    uint8_t validFragment[] = {
+        // free box: size=20
+        0x00, 0x00, 0x00, 0x14, 'f', 'r', 'e', 'e',
+        0x69, 0x73, 0x6f, 0x6d, 0x00, 0x00, 0x00, 0x00,
+        0x69, 0x73, 0x6f, 0x6d,
+        // mdat box: size=20 (8 header + 12 payload)
+        0x00, 0x00, 0x00, 0x14, 'm', 'd', 'a', 't',
+        '<', 't', 't', '>', '<', '/', 't', 't', '>', 0x00, 0x00, 0x00
+    };
+
+    bool result = parser.processData((const char*)validFragment, sizeof(validFragment), 0.0, 1.0);
+
+    std::cout << "processData returned: " << std::boolalpha << result << std::endl;
+
+    // Should accept valid fragment
+    EXPECT_TRUE(result);
+    std::cout << "Passed valid fragment acceptance" << std::endl;
+
+    std::cout << "Exiting ProcessDataValidMdatFragment" << std::endl;
 }    
