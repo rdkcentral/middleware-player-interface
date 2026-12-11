@@ -85,10 +85,20 @@ void ClearKeySession::setKeyId(const char* keyId, int32_t keyIDLen)
 	if (m_keyId != NULL)
 	{
 		free(m_keyId);
+		m_keyId = NULL;   // avoid a dangling pointer if the malloc below fails
 	}
 	m_keyId = (unsigned char*) malloc(sizeof(unsigned char) * keyIDLen);
-	memcpy(m_keyId, keyId, keyIDLen);
-	m_keyIdLen = keyIDLen;
+	if (m_keyId != NULL)
+	{
+		memcpy(m_keyId, keyId, keyIDLen);
+		m_keyIdLen = keyIDLen;
+	}
+	else
+	{
+		MW_LOG_ERR("ClearKeySession: ERROR : Failed to allocate m_keyId");
+		m_keyIdLen = 0;
+		m_eKeyState = KEY_ERROR;
+	}
 }
 
 /**
@@ -361,13 +371,7 @@ int ClearKeySession::processDRMKey(DrmData* key, uint32_t timeout)
 }
 
 /**
- * @brief Validate that the subsample table is complete and that the clear and
- *        encrypted ranges it describes fit within the sample buffer.
- *        The reader position is reset to the start on return.
- * @param reader subsample table reader
- * @param subSampleCount number of subsample entries expected in the table
- * @param bufferSize size of the sample buffer in bytes
- * @retval true if every entry can be read and the total length fits in the buffer
+ * @brief Validate that the subsample table is complete and its ranges fit the sample buffer.
  */
 static bool ValidateSubSamples(GstByteReader *reader, unsigned subSampleCount, gsize bufferSize)
 {
@@ -469,12 +473,7 @@ int ClearKeySession::decrypt(GstBuffer* keyIDBuffer, GstBuffer* ivBuffer, GstBuf
 					if (!pbData)
 					{
 						MW_LOG_ERR("ClearKeySession: ERROR : Failed to allocate %zu bytes", (size_t)bufferMap.size);
-						retVal = 1;
 					}
-				}
-				else
-				{
-					retVal = 1;
 				}
 				if (pbData)
 				{
@@ -491,6 +490,7 @@ int ClearKeySession::decrypt(GstBuffer* keyIDBuffer, GstBuffer* ivBuffer, GstBuf
 							retVal = 1;
 							break;
 						}
+
 						// Skip the clear byte range from source buffer.
 						iCurrSource += nBytesClear;
 
@@ -537,6 +537,7 @@ int ClearKeySession::decrypt(GstBuffer* keyIDBuffer, GstBuffer* ivBuffer, GstBuf
 							retVal = 1;
 							break;
 						}
+
 						// Skip the clear byte range from target buffer.
 						pbCurrTarget += nBytesClear;
 						memcpy(pbCurrTarget, pbData + iCurrSource, nBytesEncrypted);
