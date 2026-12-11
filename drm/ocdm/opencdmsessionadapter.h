@@ -39,15 +39,6 @@ using namespace std;
 /**
  * @class Event
  * @brief class to DRM Event handle
- *
- * Single-waiter contract: only ONE thread may be blocked in wait() on a given
- * Event at a time. signal() uses notify_all(), but wait() clears 'signalled'
- * when it returns, so each signal is consumed by exactly one waiter. A second
- * concurrent waiter would not be woken by the same signal and would starve until
- * its own timeout (or forever if waitTime is 0). Current users are
- * m_challengeReady (generateKeyRequest) and m_keyStatusWait (waitForState),
- * each with a single waiter. Make the event level-triggered (and add an explicit
- * reset) before adding a second waiter.
  */
 
 class Event {
