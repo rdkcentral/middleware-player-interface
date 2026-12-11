@@ -3945,7 +3945,6 @@ void InterfacePlayerRDK::QueueProtectionEvent(const std::string& formatType, con
 	}
 	
 	pthread_mutex_unlock(&mProtectionLock);
-	return;
 }
 
 /**
