@@ -908,6 +908,7 @@ bool PlayerCCManager::HasInstance()
  */
 void PlayerCCManager::InvalidateHandleIfExists(void *handle)
 {
+	std::lock_guard<std::mutex> lock(sInstanceMutex);
 	if ((mInstance != NULL) && (handle != NULL))
 	{
 		mInstance->InvalidateHandle(handle);
