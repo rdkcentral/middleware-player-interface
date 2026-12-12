@@ -204,12 +204,20 @@ const GstStructure *gst_message_get_structure(GstMessage *message)
 {
 
 	TRACE_FUNC();
+	if(g_mockGStreamer != nullptr)
+	{
+		return g_mockGStreamer->gst_message_get_structure(message);
+	}
 	return NULL;
 }
 
 gboolean gst_structure_has_name(const GstStructure *structure, const gchar *name)
 {
 	TRACE_FUNC();
+	if(g_mockGStreamer != nullptr)
+	{
+		return g_mockGStreamer->gst_structure_has_name(structure, name);
+	}
 	return FALSE;
 }
 
@@ -1105,7 +1113,14 @@ GstQuery * gst_query_new_custom(GstQueryType type, GstStructure *structure){ ret
 GstStructure *gst_structure_copy(const GstStructure  * structure){ return NULL; }
 gboolean gst_structure_get_boolean(const GstStructure  * structure, const gchar         * fieldname, gboolean * value){ return FALSE; }
 const gchar *gst_structure_get_name(const GstStructure  * structure){ return NULL; }
-const gchar *gst_structure_get_string(const GstStructure  * structure, const gchar * fieldname){ return NULL; }
+const gchar *gst_structure_get_string(const GstStructure  * structure, const gchar * fieldname)
+{
+	if(g_mockGStreamer != nullptr)
+	{
+		return g_mockGStreamer->gst_structure_get_string(structure, fieldname);
+	}
+	return NULL;
+}
 gboolean gst_structure_get_uint(const GstStructure  * structure, const gchar * fieldname, guint * value){ return FALSE; }
 gboolean gst_structure_is_equal(const GstStructure * structure1, const GstStructure * structure2){ return FALSE; }
 gint gst_structure_n_fields(const GstStructure  * structure){ return 0; }
