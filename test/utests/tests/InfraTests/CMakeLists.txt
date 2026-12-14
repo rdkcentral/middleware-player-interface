@@ -44,7 +44,7 @@ include_directories(${GLIB_INCLUDE_DIRS})
 include_directories(${GSTREAMER_INCLUDE_DIRS})
 include_directories(${GSTREAMERBASE_INCLUDE_DIRS})
 
-set(TEST_SOURCES InfraL1Tests.cpp InfraStubs.cpp)
+set(TEST_SOURCES InfraL1Tests.cpp InfraCoverageTests.cpp InfraStubs.cpp)
 
 set(PLAYER_SOURCES
 	${PLAYER_ROOT}/vendor/SocInterface.cpp

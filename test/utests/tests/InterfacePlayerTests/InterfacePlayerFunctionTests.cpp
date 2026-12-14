@@ -29,6 +29,7 @@
 #include <gst/gstplugin.h>
 #include <gst/gstpluginfeature.h>
 #include <thread>
+#include <vector>
 
 
 
@@ -49,6 +50,8 @@ using ::testing::Matcher;
 using ::testing::AnyNumber;
 
 #define GST_NORMAL_PLAY_RATE		1
+
+extern std::vector<void *> g_fakeInvalidatedCCHandles;
 
 class InterfacePlayerTests : public ::testing::Test
 {
@@ -451,6 +454,33 @@ TEST_F(InterfacePlayerTests, TearDownStreamTest_misc)
 	mInterfaceGstPlayer->TearDownStream(eGST_MEDIATYPE_SUBTITLE);
 	EXPECT_EQ(stream->codecInfo.mCodecFormat, GST_FORMAT_INVALID);
 	EXPECT_FALSE(stream->codecInfo.mIsEncrypted);
+}
+
+TEST_F(InterfacePlayerTests, TearDownStream_Subtitle_InvalidatesCCHandleBeforeReleasingSink)
+{
+	GstElement subtitleSink = {.object = {.name = (gchar *)"rialtomsesubtitlesink"}};
+	mPlayerContext->subtitle_sink = &subtitleSink;
+	g_fakeInvalidatedCCHandles.clear();
+
+	mInterfaceGstPlayer->TearDownStream(eGST_MEDIATYPE_SUBTITLE);
+
+	ASSERT_EQ(g_fakeInvalidatedCCHandles.size(), 1u);
+	EXPECT_EQ(g_fakeInvalidatedCCHandles[0], &subtitleSink);
+	EXPECT_EQ(mPlayerContext->subtitle_sink, nullptr);
+}
+
+TEST_F(InterfacePlayerTests, TearDownStream_VideoAndAudio_DoNotInvalidateCCHandle)
+{
+	GstElement subtitleSink = {.object = {.name = (gchar *)"rialtomsesubtitlesink"}};
+	mPlayerContext->subtitle_sink = &subtitleSink;
+	g_fakeInvalidatedCCHandles.clear();
+
+	mInterfaceGstPlayer->TearDownStream(eGST_MEDIATYPE_VIDEO);
+	mInterfaceGstPlayer->TearDownStream(eGST_MEDIATYPE_AUDIO);
+
+	EXPECT_TRUE(g_fakeInvalidatedCCHandles.empty());
+	EXPECT_EQ(mPlayerContext->subtitle_sink, &subtitleSink);
+	mPlayerContext->subtitle_sink = nullptr;
 }
 
 TEST_F(InterfacePlayerTests, GstStopTestTrue)

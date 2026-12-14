@@ -1346,3 +1346,13 @@ TEST_F(SecManagerThunderTests, DestroyInstanceThenGetInstanceReconstructs)
 	ASSERT_NE(inst, nullptr);
 	EXPECT_NE(dynamic_cast<SecManagerThunder *>(inst), nullptr);
 }
+
+/**
+ * @brief A plain SecManagerThunder can be created and deleted.
+ */
+TEST(SecManagerThunderCoverage, ConstructAndDestroy)
+{
+	std::unique_ptr<SecManagerThunder> sec(new SecManagerThunder());
+	sec.reset();
+	SUCCEED();
+}

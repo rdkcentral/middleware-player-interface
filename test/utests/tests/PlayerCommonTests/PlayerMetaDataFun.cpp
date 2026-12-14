@@ -228,3 +228,8 @@ TEST(SetPlayerName_Whitespace, TestCase) {
     EXPECT_NO_THROW(SetPlayerName(std::string(inputBuffer)));
     std::cout << "Exiting SetPlayerName_Whitespace test" << std::endl;
 }
+
+TEST(PlayerMetaDataCoverage, GetPlayerNameReturnsGlobalName)
+{
+	EXPECT_EQ(gPlayerName, GetPlayerName());
+}

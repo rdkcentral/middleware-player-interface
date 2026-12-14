@@ -53,6 +53,8 @@ public:
 	using PlayerDirectRialtoCCManager::StartRendering;
 	using PlayerDirectRialtoCCManager::StopRendering;
 	using PlayerDirectRialtoCCManager::ResetState;
+	using PlayerDirectRialtoCCManager::SetDigitalChannel;
+	using PlayerDirectRialtoCCManager::SetAnalogChannel;
 };
 
 class PlayerDirectRialtoCCManagerTest : public ::testing::Test
@@ -315,4 +317,73 @@ TEST_F(PlayerDirectRialtoCCManagerTest,
 	m_mgr.ResetState();
 
 	EXPECT_NO_FATAL_FAILURE(m_mgr.StartRendering());
+}
+/**
+ * @test GetIdRelease_ResetsOnlyAfterLastUser
+ * @brief Releasing one of two users (including a duplicate release) keeps the control;
+ *        releasing the last user resets state, which mutes CC once and drops the control.
+ */
+TEST_F(PlayerDirectRialtoCCManagerTest, GetIdRelease_ResetsOnlyAfterLastUser)
+{
+	InitWithDefaultTrack();
+	int first = m_mgr.GetId();
+	int second = m_mgr.GetId();
+	EXPECT_NE(first, second);
+
+	m_mgr.Release(first);
+	m_mgr.Release(first);
+	::testing::Mock::VerifyAndClearExpectations(m_mock.get());
+
+	EXPECT_CALL(*m_mock, setCCMute(true)).Times(1).WillOnce(Return(true));
+	m_mgr.StopRendering();
+	::testing::Mock::VerifyAndClearExpectations(m_mock.get());
+
+	EXPECT_CALL(*m_mock, setCCMute(true)).Times(1).WillOnce(Return(true));
+	m_mgr.Release(second);
+	::testing::Mock::VerifyAndClearExpectations(m_mock.get());
+
+	m_mgr.StopRendering();
+}
+
+/**
+ * @test InvalidateHandle_ClearsMatchingHandleOnly
+ * @brief Null and unrelated handles leave the control in place; the matching handle clears it.
+ */
+TEST_F(PlayerDirectRialtoCCManagerTest, InvalidateHandle_ClearsMatchingHandleOnly)
+{
+	InitWithDefaultTrack();
+	int other = 0;
+
+	m_mgr.InvalidateHandle(nullptr);
+	m_mgr.InvalidateHandle(&other);
+	EXPECT_CALL(*m_mock, setCCMute(true)).Times(1).WillOnce(Return(true));
+	m_mgr.StopRendering();
+	::testing::Mock::VerifyAndClearExpectations(m_mock.get());
+
+	m_mgr.InvalidateHandle(m_mock.get());
+	m_mgr.StopRendering();
+}
+
+/**
+ * @test Channels_AreNoOps
+ * @brief Digital/analog channel selection is not used by direct-Rialto CC and returns 0.
+ */
+TEST_F(PlayerDirectRialtoCCManagerTest, Channels_AreNoOps)
+{
+	EXPECT_EQ(0, m_mgr.SetDigitalChannel(1));
+	EXPECT_EQ(0, m_mgr.SetAnalogChannel(1));
+}
+
+/**
+ * @test DeleteThroughBasePointers
+ * @brief Manager and control interface are destroyed through their base classes.
+ */
+TEST_F(PlayerDirectRialtoCCManagerTest, DeleteThroughBasePointers)
+{
+	std::unique_ptr<PlayerCCManagerBase> mgr = std::make_unique<PlayerDirectRialtoCCManager>();
+	mgr.reset();
+	std::unique_ptr<IDirectRialtoCC> control = std::make_unique<StrictMock<MockIDirectRialtoCC>>();
+	control.reset();
+	PlayerDirectRialtoCCManager local;
+	static_cast<void>(local);
 }

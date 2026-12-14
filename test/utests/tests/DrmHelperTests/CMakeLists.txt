@@ -57,6 +57,7 @@ set(TEST_SOURCES DrmHelperTestsRun.cpp
                 ClearKeyHelperTests.cpp
                 PlayReadyHelperTests.cpp
                 VanillaDrmHelperTests.cpp
+                DrmCoverageTests.cpp
                 VerimatrixHelperTests.cpp
                 WidevineDrmHelperTests.cpp)
 

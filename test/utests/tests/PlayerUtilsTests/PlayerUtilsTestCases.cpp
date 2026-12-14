@@ -438,3 +438,9 @@ TEST_F(PlayerUtilsTests, GetThreadID_ThreadOverloadIsStable)
 	EXPECT_EQ(GetThreadID(worker), threadId);
 	worker.join();
 }
+
+TEST(PlayerUtilsCoverage, PrintPlayerInterfaceVersionDoesNotCrash)
+{
+	PrintPlayerInterfaceVersion();
+	SUCCEED();
+}
