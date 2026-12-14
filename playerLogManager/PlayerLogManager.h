@@ -122,7 +122,11 @@ public :
 	 */
 	static bool isLogLevelAllowed(MW_LogLevel chkLevel)
 	{
-		return (chkLevel>=mwLoglevel);
+		return (chkLevel >= getLogLevel());
+	}
+	static MW_LogLevel getLogLevel()
+	{
+		return __atomic_load_n(&mwLoglevel, __ATOMIC_ACQUIRE);
 	}
 	/**
 	 * @fn setLogLevel
@@ -132,9 +136,9 @@ public :
 	 */
 	static void setLogLevel(MW_LogLevel newLevel)
 	{
-		if( !locked )
+		if (!__atomic_load_n(&locked, __ATOMIC_ACQUIRE))
 		{
-			mwLoglevel = newLevel;
+			__atomic_store_n(&mwLoglevel, newLevel, __ATOMIC_RELEASE);
 		}
 	}
 	/**
@@ -144,7 +148,7 @@ public :
 	 */
 	static void lockLogLevel( bool lock )
 	{
-		locked = lock;
+		__atomic_store_n(&locked, lock, __ATOMIC_RELEASE);
 	}
         /**     
          * @fn getHexDebugStr
@@ -180,7 +184,7 @@ extern void logprintf(MW_LogLevel logLevelIndex, const char* func, int line, con
 
 #define MW_LOG( LEVEL, FORMAT, ... ) \
 do{\
-if( (LEVEL) >= PlayerLogManager::mwLoglevel ) \
+if( (LEVEL) >= PlayerLogManager::getLogLevel() ) \
 { \
  logprintf( LEVEL, __FUNCTION__, __LINE__, FORMAT, ##__VA_ARGS__); \
 }\

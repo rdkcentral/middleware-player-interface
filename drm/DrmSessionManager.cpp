@@ -52,7 +52,7 @@ KeyIdEntries::KeyIdEntries() : creationTime(0), isFailedKeyEntries(false), isPri
  */
 DrmSessionManager::DrmSessionManager(int maxDrmSessions, void *player, std::function<void(const std::string&, uint32_t, const std::string&)> watermarkSessionUpdateCallback, DrmSessionCreator creator) : drmSessionContexts(NULL),
 		cachedKeyIDs(NULL), accessToken(NULL),
-		accessTokenLen(0), sessionMgrState(SessionMgrState::eSESSIONMGR_ACTIVE), accessTokenMutex(),
+		accessTokenLen(0), sessionMgrState(SessionMgrState::eSESSIONMGR_ACTIVE), mSessionDataMutex(),
 		cachedKeyMutex()
 		,mEnableAccessAttributes(true)
 		,mDrmSessionLock()
@@ -143,6 +143,7 @@ void DrmSessionManager::clearSessionData()
  */
 void DrmSessionManager::setSessionMgrState(SessionMgrState state)
 {
+	std::lock_guard<std::mutex> guard(mSessionDataMutex);
 	sessionMgrState = state;
 }
 
@@ -151,7 +152,14 @@ void DrmSessionManager::setSessionMgrState(SessionMgrState state)
  */
 SessionMgrState DrmSessionManager::getSessionMgrState()
 {
+	std::lock_guard<std::mutex> guard(mSessionDataMutex);
 	return sessionMgrState;
+}
+
+ContentSecurityManagerSession DrmSessionManager::getContentSecurityManagerSession()
+{
+	std::lock_guard<std::mutex> guard(mSessionDataMutex);
+	return mContentSecurityManagerSession;
 }
 
 /**
@@ -180,6 +188,7 @@ void DrmSessionManager::clearFailedKeyIds()
  */
 void DrmSessionManager::clearAccessToken()
 {
+	std::lock_guard<std::mutex> guard(mSessionDataMutex);
 	if(accessToken)
 	{
 		free(accessToken);
@@ -235,7 +244,7 @@ void DrmSessionManager::clearDrmSession(bool forceClearSession)
 
 void DrmSessionManager::setVideoWindowSize(int width, int height)
 {
-	auto localSession = mContentSecurityManagerSession; //Remove potential isSessionValid(), getSessionID() race by using a local copy
+	auto localSession = getContentSecurityManagerSession();
 	MW_LOG_WARN("In DrmSessionManager:: setting video window size w:%d x h:%d mMaxDRMSessions=%d sessionID=[%s]",width,height,mMaxDRMSessions,localSession.getSessionID().c_str());
 	if(localSession.isSessionValid())
 	{
@@ -251,7 +260,7 @@ void DrmSessionManager::setVideoMute(bool live, double currentLatency, bool live
 	MW_LOG_WARN("Video mute status (new): %d, state changed: %.1s, pos: %f", isVideoOnMute, (isVideoOnMute == mIsVideoOnMute) ? "N":"Y", positionMs);
 
 	mIsVideoOnMute.store(isVideoOnMute);
-	auto localSession = mContentSecurityManagerSession; //Remove potential isSessionValid(), getSessionID() race by using a local copy
+	auto localSession = getContentSecurityManagerSession();
 	if(localSession.isSessionValid())
 	{
 		ContentSecurityManager::GetInstance()->UpdateSessionState(localSession.getSessionID(), !mIsVideoOnMute.load());
@@ -271,7 +280,7 @@ void DrmSessionManager::setVideoMute(bool live, double currentLatency, bool live
 void DrmSessionManager::hideWatermarkOnDetach(void)
 {
 	MW_LOG_WARN("Clearing first frame flag and de-activating watermark.");
-	auto localSession = mContentSecurityManagerSession; //Remove potential isSessionValid(), getSessionID() race by using a local copy
+	auto localSession = getContentSecurityManagerSession();
 	if(localSession.isSessionValid())
 	{
 		ContentSecurityManager::GetInstance()->UpdateSessionState(localSession.getSessionID(), false);
@@ -283,7 +292,7 @@ void DrmSessionManager::hideWatermarkOnDetach(void)
 void DrmSessionManager::setPlaybackSpeedState(bool live, double currentLatency, bool livepoint , double liveOffsetMs, int speed, double positionMs, bool firstFrameSeen)
 {
 	bool isVideoOnMute=mIsVideoOnMute.load();
-	auto localSession = mContentSecurityManagerSession; //Remove potential isSessionValid(), getSessionID() race by using a local copy
+	auto localSession = getContentSecurityManagerSession();
 	MW_LOG_WARN("In DrmSessionManager::after calling setPlaybackSpeedState speed=%d position=%f sessionID=[%s], mute: %d",speed, positionMs, localSession.getSessionID().c_str(), isVideoOnMute);
 	mCurrentSpeed.store(speed);
 	if(firstFrameSeen)
@@ -479,7 +488,7 @@ DrmSession* DrmSessionManager::createDrmSession(int &responseCode, int &err, std
 	int cdmError = -1;
 	KeyState code = KEY_ERROR;
 
-	if (SessionMgrState::eSESSIONMGR_INACTIVE == sessionMgrState)
+	if (SessionMgrState::eSESSIONMGR_INACTIVE == getSessionMgrState())
 	{
 		MW_LOG_ERR(" SessionManager state inactive, aborting request");
 		return nullptr;
@@ -563,11 +572,11 @@ DrmSession* DrmSessionManager::createDrmSession(int &responseCode, int &err, std
 	 * (RDKEMW-24407). Keep a DrmHelper copy for the potential retry, since
 	 * AcquireLicenseCb consumes drmHelper.
 	 */
-	bool reusingPooledSession = mContentSecurityManagerSession.isSessionValid();
+	bool reusingPooledSession = getContentSecurityManagerSession().isSessionValid();
 	auto licenseRetryHelper = drmHelper;
 	code = AcquireLicenseCb(responseCode, std::move(drmHelper), selectedSlot, cdmError,  (GstMediaType)streamType, metaDataPtr, false);
 	if (code != KEY_READY && reusingPooledSession &&
-			sessionMgrState != SessionMgrState::eSESSIONMGR_INACTIVE)
+			getSessionMgrState() != SessionMgrState::eSESSIONMGR_INACTIVE)
 	{
 		/*
 		 * The license ran against a pooled SecManager session and did not yield
@@ -577,14 +586,19 @@ DrmSession* DrmSessionManager::createDrmSession(int &responseCode, int &err, std
 		 * retry; the original failure handling below still applies if the retry
 		 * also fails.
 		 */
-		const auto &localSession = mContentSecurityManagerSession;
-		//Read the ID once under the session mutex so validity and ID are taken from the same snapshot
-		const std::string staleSessionId = localSession.getSessionID();
+		std::string staleSessionId;
+		{
+			std::lock_guard<std::mutex> sessionLock(mSessionDataMutex);
+			staleSessionId = mContentSecurityManagerSession.getSessionID();
+			if (staleSessionId != CONTENT_SECURITY_MGR_INVALID_SESSION_ID)
+			{
+				mContentSecurityManagerSession.setSessionInvalid();
+			}
+		}
 		if (staleSessionId != CONTENT_SECURITY_MGR_INVALID_SESSION_ID)
 		{
 			MW_LOG_ERR("License on pooled SecManager session failed (Key State %d) for keyId %s slot %d, releasing stale sessionId[%s] and retrying with fresh session",
 					code, PlayerLogManager::getHexDebugStr(keyId).c_str(), selectedSlot, staleSessionId.c_str());
-			mContentSecurityManagerSession.setSessionInvalid();
 			ContentSecurityManager::GetInstance()->ReleaseSession(staleSessionId);
 		}
 		PI_PROFILE_SCOPE("drm_license_acquire");
@@ -621,7 +635,7 @@ DrmSession* DrmSessionManager::createDrmSession(int &responseCode, int &err, std
 	}
 
 	// License acquisition was done, so mContentSecurityManagerSession will be populated now
-	const auto &localSession = mContentSecurityManagerSession; //Remove potential isSessionValid(), getSessionID() race by using a local copy
+	const auto localSession = getContentSecurityManagerSession();
 	if (localSession.isSessionValid())
 	{
 		MW_LOG_WARN(" Setting sessionId[%s] to current drmSession", localSession.getSessionID().c_str());
@@ -909,10 +923,17 @@ KeyState DrmSessionManager::getDrmSession(int &err, std::shared_ptr<DrmHelper> d
 				{
 					MW_LOG_INFO("Found drm session READY with same keyID %s - Reusing drm session", keyIdDebugStr.c_str());
 					auto slotSession = drmSessionContexts[sessionSlot].drmSession->getSecManagerSession();
-					if (slotSession.isSessionValid() && (!mContentSecurityManagerSession.isSessionValid()))
+					bool activateReusedSession = false;
 					{
-						// Set the drmSession's ID as mContentSecurityManagerSession so that this code will not be repeated for multiple calls for createDrmSession
-						mContentSecurityManagerSession = slotSession;
+						std::lock_guard<std::mutex> sessionLock(mSessionDataMutex);
+						if (slotSession.isSessionValid() && !mContentSecurityManagerSession.isSessionValid())
+						{
+							mContentSecurityManagerSession = slotSession;
+							activateReusedSession = true;
+						}
+					}
+					if (activateReusedSession)
+					{
 						bool videoMuteState = mIsVideoOnMute.load();
 						MW_LOG_WARN("Activating re-used DRM, sessionId[%s], with video mute = %d", slotSession.getSessionID().c_str(), videoMuteState);
 						ContentSecurityManager::GetInstance()->UpdateSessionState(slotSession.getSessionID(), true);
@@ -1046,14 +1067,19 @@ KeyState DrmSessionManager::initializeDrmSession(std::shared_ptr<DrmHelper> drmH
  */
 void DrmSessionManager::notifyCleanup()
 {
-	auto localSession = mContentSecurityManagerSession; //Remove potential isSessionValid(), getSessionID() race by using a local copy
+	const auto localSession = getContentSecurityManagerSession();
 	if(localSession.isSessionValid())
 	{
 		// Set current session to inactive
 		MW_LOG_WARN("De-activate DRM session [%s] and watermark", localSession.getSessionID().c_str() );
 		ContentSecurityManager::GetInstance()->UpdateSessionState(localSession.getSessionID(), false);
-		// Reset the session ID, the session ID is preserved within DrmSession instances
-		mContentSecurityManagerSession.setSessionInvalid();	//note this doesn't necessarily close the session as the session ID is also saved in the slot
+		{
+			std::lock_guard<std::mutex> sessionLock(mSessionDataMutex);
+			if (mContentSecurityManagerSession.getSessionID() == localSession.getSessionID())
+			{
+				mContentSecurityManagerSession.setSessionInvalid();
+			}
+		}
 		mCurrentSpeed.store(0);
 		mFirstFrameSeen.store(false);
 	}

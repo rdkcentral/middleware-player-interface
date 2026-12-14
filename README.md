@@ -152,7 +152,7 @@ graph TD
   - `pthread_mutex_t mProtectionLock` — guards DRM-related shared state.
   - Per-track `pthread_mutex_t sourceLock` on each `gst_media_stream` — serializes source element operations.
   - `std::mutex mSourceSetupMutex` + `std::condition_variable mSourceSetupCV` — coordinates source setup completion.
-  - `std::mutex mMutex` on `InterfacePlayerRDK` — acquired only by `Stop()` to serialize teardown.
+  - `std::mutex mMutex` on `InterfacePlayerRDK` — serializes concurrent `Stop()` teardown calls.
   - `GstPlayerPriv::volumeMuteMutex` — protects audio volume and mute state.
   - `PlayerScheduler::mQMutex` + `mQCond` — protects the task queue.
   - `GstHandlerControl` — provides a reference-counted enable/disable gate that allows pending callbacks to complete before the pipeline is destroyed.
