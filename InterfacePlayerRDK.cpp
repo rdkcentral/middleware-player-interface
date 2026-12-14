@@ -1600,7 +1600,12 @@ void InterfacePlayerRDK::TearDownStream(int type)
 
 	GstMediaType mediaType = static_cast<GstMediaType>(type);
 
+	const gint64 teardownLockWaitStartUs = g_get_monotonic_time();
+	MW_LOG_WARN("LOCK_DIAG TearDownStream WAIT sourceLock mediaType=%d", mediaType);
 	pthread_mutex_lock(&stream->sourceLock);
+	const gint64 teardownLockAcquiredUs = g_get_monotonic_time();
+	MW_LOG_WARN("LOCK_DIAG TearDownStream ACQUIRED sourceLock mediaType=%d waitUs=%" G_GINT64_FORMAT,
+		mediaType, teardownLockAcquiredUs - teardownLockWaitStartUs);
 	if ((stream->format != GST_FORMAT_INVALID) ||
 		(mediaType == eGST_MEDIATYPE_SUBTITLE && (interfacePlayerPriv->gstPrivateContext->usingClosedCaptionsControl || stream->sinkbin || stream->source )))
 	{
@@ -1610,12 +1615,19 @@ void InterfacePlayerRDK::TearDownStream(int type)
 			/* set the playbin state to NULL before detach it */
 			if (stream->sinkbin)
 			{
+				const gint64 setStateStartUs = g_get_monotonic_time();
+				MW_LOG_WARN("LOCK_DIAG TearDownStream SET_STATE_NULL BEGIN mediaType=%d sink=%p",
+					mediaType, stream->sinkbin);
 				if (GST_STATE_CHANGE_FAILURE == SetStateWithWarnings(GST_ELEMENT(stream->sinkbin), GST_STATE_NULL, PI_PLAYER_PROFILE_ACTIVE()))
 				{
+					MW_LOG_WARN("LOCK_DIAG TearDownStream SET_STATE_NULL END mediaType=%d durationUs=%" G_GINT64_FORMAT " outcome=failure",
+						mediaType, g_get_monotonic_time() - setStateStartUs);
 					MW_LOG_ERR("InterfacePlayerRDK::TearDownStream: Failed to set NULL state for sinkbin");
 				}
 				else
 				{
+					MW_LOG_WARN("LOCK_DIAG TearDownStream SET_STATE_NULL END mediaType=%d durationUs=%" G_GINT64_FORMAT " outcome=success",
+						mediaType, g_get_monotonic_time() - setStateStartUs);
 					GstState current = GST_STATE_VOID_PENDING;
 					GstState pending = GST_STATE_VOID_PENDING;
 					gint retryCnt = GST_ELEMENT_GET_STATE_RETRY_CNT_MAX;
@@ -1640,20 +1652,50 @@ void InterfacePlayerRDK::TearDownStream(int type)
 			if (mediaType == eGST_MEDIATYPE_SUBTITLE && stream->source &&
 				!interfacePlayerPriv->gstPrivateContext->usingClosedCaptionsControl)
 			{
+				const gint64 sourceStateStartUs = g_get_monotonic_time();
+				MW_LOG_WARN("LOCK_DIAG TearDownStream SOURCE_SET_STATE_NULL BEGIN mediaType=%d source=%p",
+					mediaType, stream->source);
 				if (GST_STATE_CHANGE_FAILURE == SetStateWithWarnings(GST_ELEMENT(stream->source), GST_STATE_NULL, PI_PLAYER_PROFILE_ACTIVE()))
 				{
+					MW_LOG_WARN("LOCK_DIAG TearDownStream SOURCE_SET_STATE_NULL END mediaType=%d durationUs=%" G_GINT64_FORMAT " outcome=failure",
+						mediaType, g_get_monotonic_time() - sourceStateStartUs);
 					MW_LOG_ERR("InterfacePlayerRDK::TearDownStream: Failed to set NULL state for subtitle source");
 				}
+				else
+				{
+					MW_LOG_WARN("LOCK_DIAG TearDownStream SOURCE_SET_STATE_NULL END mediaType=%d durationUs=%" G_GINT64_FORMAT " outcome=success",
+						mediaType, g_get_monotonic_time() - sourceStateStartUs);
+				}
+				const gint64 sourceRemoveStartUs = g_get_monotonic_time();
+				MW_LOG_WARN("LOCK_DIAG TearDownStream SOURCE_BIN_REMOVE BEGIN mediaType=%d source=%p",
+					mediaType, stream->source);
 				if (!gst_bin_remove(GST_BIN(interfacePlayerPriv->gstPrivateContext->pipeline), GST_ELEMENT(stream->source)))
 				{
+					MW_LOG_WARN("LOCK_DIAG TearDownStream SOURCE_BIN_REMOVE END mediaType=%d durationUs=%" G_GINT64_FORMAT " outcome=failure",
+						mediaType, g_get_monotonic_time() - sourceRemoveStartUs);
 					MW_LOG_ERR("InterfacePlayerRDK::TearDownStream: Unable to remove subtitle source from pipeline");
+				}
+				else
+				{
+					MW_LOG_WARN("LOCK_DIAG TearDownStream SOURCE_BIN_REMOVE END mediaType=%d durationUs=%" G_GINT64_FORMAT " outcome=success",
+						mediaType, g_get_monotonic_time() - sourceRemoveStartUs);
 				}
 			}
 			if (stream->sinkbin)
 			{
+				const gint64 sinkRemoveStartUs = g_get_monotonic_time();
+				MW_LOG_WARN("LOCK_DIAG TearDownStream SINK_BIN_REMOVE BEGIN mediaType=%d sink=%p",
+					mediaType, stream->sinkbin);
 				if (!gst_bin_remove(GST_BIN(interfacePlayerPriv->gstPrivateContext->pipeline), GST_ELEMENT(stream->sinkbin)))			/* Removes the sinkbin element from the pipeline */
 				{
+					MW_LOG_WARN("LOCK_DIAG TearDownStream SINK_BIN_REMOVE END mediaType=%d durationUs=%" G_GINT64_FORMAT " outcome=failure",
+						mediaType, g_get_monotonic_time() - sinkRemoveStartUs);
 					MW_LOG_ERR("InterfacePlayerRDK::TearDownStream:  Unable to remove sinkbin from pipeline");
+				}
+				else
+				{
+					MW_LOG_WARN("LOCK_DIAG TearDownStream SINK_BIN_REMOVE END mediaType=%d durationUs=%" G_GINT64_FORMAT " outcome=success",
+						mediaType, g_get_monotonic_time() - sinkRemoveStartUs);
 				}
 			}
 			else
@@ -1678,6 +1720,8 @@ void InterfacePlayerRDK::TearDownStream(int type)
 		g_clear_object(&stream->source);
 		stream->sourceConfigured = false;
 	}
+	MW_LOG_WARN("LOCK_DIAG TearDownStream RELEASE sourceLock mediaType=%d heldUs=%" G_GINT64_FORMAT,
+		mediaType, g_get_monotonic_time() - teardownLockAcquiredUs);
 	pthread_mutex_unlock(&stream->sourceLock);
 	if (mediaType == eGST_MEDIATYPE_VIDEO)
 	{
@@ -1694,13 +1738,23 @@ void InterfacePlayerRDK::TearDownStream(int type)
 		// The CC manager may hold this sink as its control handle; drop it before the sink is released.
 		PlayerCCManager::InvalidateHandleIfExists(interfacePlayerPriv->gstPrivateContext->subtitle_sink);
 		g_clear_object(&interfacePlayerPriv->gstPrivateContext->subtitle_sink);
+		const gint64 ccLockWaitStartUs = g_get_monotonic_time();
+		MW_LOG_WARN("LOCK_DIAG TearDownStream CC_WAIT sourceLock mediaType=%d", mediaType);
 		pthread_mutex_lock(&stream->sourceLock);
+		const gint64 ccLockAcquiredUs = g_get_monotonic_time();
+		MW_LOG_WARN("LOCK_DIAG TearDownStream CC_ACQUIRED sourceLock mediaType=%d waitUs=%" G_GINT64_FORMAT,
+			mediaType, ccLockAcquiredUs - ccLockWaitStartUs);
 		if (stream->sinkbin)
 		{
 			MW_LOG_WARN("InterfacePlayerRDK::TearDownStream: CC sinkbin still assigned, tearing down before clearing");
 			if (interfacePlayerPriv->gstPrivateContext->pipeline)
 			{
+				const gint64 ccStateStartUs = g_get_monotonic_time();
+				MW_LOG_WARN("LOCK_DIAG TearDownStream CC_SET_STATE_NULL BEGIN mediaType=%d sink=%p",
+					mediaType, stream->sinkbin);
 				GstStateChangeReturn nullRc = SetStateWithWarnings(GST_ELEMENT(stream->sinkbin), GST_STATE_NULL, PI_PLAYER_PROFILE_ACTIVE());
+				MW_LOG_WARN("LOCK_DIAG TearDownStream CC_SET_STATE_NULL END mediaType=%d durationUs=%" G_GINT64_FORMAT " result=%d",
+					mediaType, g_get_monotonic_time() - ccStateStartUs, static_cast<int>(nullRc));
 				if (GST_STATE_CHANGE_FAILURE != nullRc)
 				{
 					GstState current = GST_STATE_VOID_PENDING;
@@ -1720,9 +1774,19 @@ void InterfacePlayerRDK::TearDownStream(int type)
 						}
 					}
 				}
+				const gint64 ccRemoveStartUs = g_get_monotonic_time();
+				MW_LOG_WARN("LOCK_DIAG TearDownStream CC_BIN_REMOVE BEGIN mediaType=%d sink=%p",
+					mediaType, stream->sinkbin);
 				if (!gst_bin_remove(GST_BIN(interfacePlayerPriv->gstPrivateContext->pipeline), GST_ELEMENT(stream->sinkbin)))
 				{
+					MW_LOG_WARN("LOCK_DIAG TearDownStream CC_BIN_REMOVE END mediaType=%d durationUs=%" G_GINT64_FORMAT " outcome=failure",
+						mediaType, g_get_monotonic_time() - ccRemoveStartUs);
 					MW_LOG_INFO("InterfacePlayerRDK::TearDownStream: Unable to remove CC sinkbin from pipeline");
+				}
+				else
+				{
+					MW_LOG_WARN("LOCK_DIAG TearDownStream CC_BIN_REMOVE END mediaType=%d durationUs=%" G_GINT64_FORMAT " outcome=success",
+						mediaType, g_get_monotonic_time() - ccRemoveStartUs);
 				}
 			}
 			g_clear_object(&stream->sinkbin);
@@ -1732,6 +1796,8 @@ void InterfacePlayerRDK::TearDownStream(int type)
 			MW_LOG_WARN("InterfacePlayerRDK::TearDownStream: CC source still assigned, clearing");
 			g_clear_object(&stream->source);
 		}
+		MW_LOG_WARN("LOCK_DIAG TearDownStream CC_RELEASE sourceLock mediaType=%d heldUs=%" G_GINT64_FORMAT,
+			mediaType, g_get_monotonic_time() - ccLockAcquiredUs);
 		pthread_mutex_unlock(&stream->sourceLock);
 	}
 	tearDownCb(false, mediaType);
@@ -3643,15 +3709,28 @@ bool InterfacePlayerRDK::SendHelper(int type, MediaSample&& sample, bool initFra
 	bool isFirstBuffer = stream->resetPosition;
 	// Make sure source element is present before data is injected
 	// If format is FORMAT_INVALID, we don't know what we are doing here
+	const gint64 sendLockWaitStartUs = g_get_monotonic_time();
+	MW_LOG_WARN("LOCK_DIAG SendHelper WAIT sourceLock mediaType=%d pts=%" G_GUINT64_FORMAT,
+		mediaType, pts);
 	pthread_mutex_lock(&stream->sourceLock);
+	const gint64 sendLockAcquiredUs = g_get_monotonic_time();
+	MW_LOG_WARN("LOCK_DIAG SendHelper ACQUIRED sourceLock mediaType=%d pts=%" G_GUINT64_FORMAT " waitUs=%" G_GINT64_FORMAT,
+		mediaType, pts, sendLockAcquiredUs - sendLockWaitStartUs);
 
 	if (!stream->sourceConfigured && stream->format != GST_FORMAT_INVALID)
 	{
+		const gint64 sourceSetupStartUs = g_get_monotonic_time();
+		MW_LOG_WARN("LOCK_DIAG SendHelper WaitForSourceSetup BEGIN mediaType=%d pts=%" G_GUINT64_FORMAT,
+			mediaType, pts);
 		bool status = WaitForSourceSetup(type);
+		MW_LOG_WARN("LOCK_DIAG SendHelper WaitForSourceSetup END mediaType=%d pts=%" G_GUINT64_FORMAT " durationUs=%" G_GINT64_FORMAT " status=%d",
+			mediaType, pts, g_get_monotonic_time() - sourceSetupStartUs, status);
 		{
 			std::unique_lock<std::mutex> lock(mSourceSetupMutex);
 			if (this->mPauseInjector || !status)
 			{
+				MW_LOG_WARN("LOCK_DIAG SendHelper RELEASE sourceLock mediaType=%d pts=%" G_GUINT64_FORMAT " heldUs=%" G_GINT64_FORMAT " reason=source-setup",
+					mediaType, pts, g_get_monotonic_time() - sendLockAcquiredUs);
 				pthread_mutex_unlock(&stream->sourceLock);
 				return false;
 			}
@@ -3661,14 +3740,24 @@ bool InterfacePlayerRDK::SendHelper(int type, MediaSample&& sample, bool initFra
 	{
 		//Send Gst Event when first buffer received after new tune, seek or period change
 		int enableGstQuery = m_gstConfigParam->enableGstPosQuery;
+		const gint64 sendEventsStartUs = g_get_monotonic_time();
+		MW_LOG_WARN("LOCK_DIAG SendHelper SendGstEvents BEGIN mediaType=%d pts=%" G_GUINT64_FORMAT,
+			mediaType, pts);
 		interfacePlayerPriv->SendGstEvents((int)mediaType, pts, enableGstQuery, m_gstConfigParam->enablePTSReStamp, m_gstConfigParam->vodTrickModeFPS);
+		MW_LOG_WARN("LOCK_DIAG SendHelper SendGstEvents END mediaType=%d pts=%" G_GUINT64_FORMAT " durationUs=%" G_GINT64_FORMAT,
+			mediaType, pts, g_get_monotonic_time() - sendEventsStartUs);
 
 		// included to fix av sync / trickmode speed issues
 		// Also add check for trick-play on 1st frame.
 		if( interfacePlayerPriv->gstPrivateContext->video_sink &&
 			sendNewSegmentEvent == true)
 		{
+			const gint64 newSegmentStartUs = g_get_monotonic_time();
+			MW_LOG_WARN("LOCK_DIAG SendHelper SendNewSegmentEvent BEGIN mediaType=%d pts=%" G_GUINT64_FORMAT,
+				mediaType, pts);
 			interfacePlayerPriv->SendNewSegmentEvent(mediaType, pts, 0);
+			MW_LOG_WARN("LOCK_DIAG SendHelper SendNewSegmentEvent END mediaType=%d pts=%" G_GUINT64_FORMAT " durationUs=%" G_GINT64_FORMAT,
+				mediaType, pts, g_get_monotonic_time() - newSegmentStartUs);
 			segmentEventSent = true;
 		}
 		MW_LOG_DEBUG("mediaType[%d] SendGstEvents - first buffer received !!! initFragment: %d, pts: %" G_GUINT64_FORMAT, mediaType, initFragment, pts);
@@ -3714,6 +3803,8 @@ bool InterfacePlayerRDK::SendHelper(int type, MediaSample&& sample, bool initFra
 		// gst_buffer_map / appsrc push.  Reject early without leaking state.
 		if (!rawPtr || dataSize == 0)
 		{
+			MW_LOG_WARN("LOCK_DIAG SendHelper RELEASE sourceLock mediaType=%d pts=%" G_GUINT64_FORMAT " heldUs=%" G_GINT64_FORMAT " reason=invalid-buffer",
+				mediaType, pts, g_get_monotonic_time() - sendLockAcquiredUs);
 			pthread_mutex_unlock(&stream->sourceLock);
 			return false;
 		}
@@ -3758,7 +3849,12 @@ bool InterfacePlayerRDK::SendHelper(int type, MediaSample&& sample, bool initFra
 		if (bPushBuffer)
 		{
 
+			const gint64 pushStartUs = g_get_monotonic_time();
+			MW_LOG_WARN("LOCK_DIAG SendHelper PUSH BEGIN mediaType=%d pts=%" G_GUINT64_FORMAT " source=%p",
+				mediaType, pts, stream->source);
 			GstFlowReturn ret = gst_app_src_push_buffer(GST_APP_SRC(stream->source), buffer);
+			MW_LOG_WARN("LOCK_DIAG SendHelper PUSH END mediaType=%d pts=%" G_GUINT64_FORMAT " durationUs=%" G_GINT64_FORMAT " flow=%d",
+				mediaType, pts, g_get_monotonic_time() - pushStartUs, static_cast<int>(ret));
 
 			if (ret != GST_FLOW_OK)
 			{
@@ -3797,6 +3893,8 @@ bool InterfacePlayerRDK::SendHelper(int type, MediaSample&& sample, bool initFra
 		}
 	}
 	discontinuity = isFirstBuffer || discontinuity;
+	MW_LOG_WARN("LOCK_DIAG SendHelper RELEASE sourceLock mediaType=%d pts=%" G_GUINT64_FORMAT " heldUs=%" G_GINT64_FORMAT " reason=complete",
+		mediaType, pts, g_get_monotonic_time() - sendLockAcquiredUs);
 	pthread_mutex_unlock(&stream->sourceLock);
 	if (isFirstBuffer)
 	{
