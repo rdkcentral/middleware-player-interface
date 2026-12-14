@@ -54,6 +54,20 @@ GType gst_bin_get_type(void)
 GstMiniObject *gst_mini_object_ref(GstMiniObject *mini_object)
 {
 	TRACE_FUNC();
+	if (g_mockGStreamer != nullptr)
+	{
+		return g_mockGStreamer->gst_mini_object_ref(mini_object);
+	}
+	return NULL;
+}
+
+GstBuffer *gst_buffer_new_wrapped_full(GstMemoryFlags flags, gpointer data, gsize maxsize, gsize offset, gsize size, gpointer user_data, GDestroyNotify notify)
+{
+	TRACE_FUNC();
+	if (g_mockGStreamer != nullptr)
+	{
+		return g_mockGStreamer->gst_buffer_new_wrapped_full(flags, data, maxsize, offset, size, user_data, notify);
+	}
 	return NULL;
 }
 

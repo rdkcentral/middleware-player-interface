@@ -2357,6 +2357,15 @@ TEST_F(InterfacePlayerTests, Queue_and_ClearProtectionEvent)
 
 // RDKEMW-27865: SendHelper selects and refs the queued protection event under mProtectionLock
 // on the first buffer, then hands the reference to SendGstEvents, which pushes it.
+
+// Captures the cleanup callback SendHelper passes to gst_buffer_new_wrapped_full, so the test
+// can release the lifetime reference that transfers to the buffer.
+struct WrappedBufferCapture
+{
+	gpointer userData = nullptr;
+	GDestroyNotify notify = nullptr;
+};
+
 TEST_F(InterfacePlayerTests, SendHelper_FirstBufferPushesQueuedProtectionEvent)
 {
 	std::string formatType = "cenc";
@@ -2367,9 +2376,16 @@ TEST_F(InterfacePlayerTests, SendHelper_FirstBufferPushesQueuedProtectionEvent)
 	GstBuffer gst_buffer = {};
 	GstEvent gst_event = {};
 	std::vector<GstEvent *> pushedEvents;
+	WrappedBufferCapture wrapped;
 
 	EXPECT_CALL(*g_mockGStreamer, gst_buffer_new_wrapped(NotNull(), initDataSize))
 		.WillRepeatedly(Return(&gst_buffer));
+	EXPECT_CALL(*g_mockGStreamer, gst_buffer_new_wrapped_full(_, _, _, _, _, _, _))
+		.WillRepeatedly(testing::Invoke([&wrapped, &gst_buffer](GstMemoryFlags, gpointer, gsize, gsize, gsize, gpointer userData, GDestroyNotify notify) {
+			wrapped.userData = userData;
+			wrapped.notify = notify;
+			return &gst_buffer;
+		}));
 	EXPECT_CALL(*g_mockGStreamer, gst_event_new_protection(StrEq(protSystemId), &gst_buffer, StrEq(formatType.c_str())))
 		.WillRepeatedly(Return(&gst_event));
 	EXPECT_CALL(*g_mockGStreamer, gst_pad_push_event(_, _))
@@ -2404,8 +2420,182 @@ TEST_F(InterfacePlayerTests, SendHelper_FirstBufferPushesQueuedProtectionEvent)
 	// The queued event must be pushed exactly once
 	EXPECT_EQ(std::count(pushedEvents.begin(), pushedEvents.end(), &gst_event), 1);
 
+	// Release the lifetime reference that SendHelper handed to the wrapped buffer
+	if (wrapped.notify)
+	{
+		wrapped.notify(wrapped.userData);
+	}
 	mInterfaceGstPlayer->ClearProtectionEvent();
 	EXPECT_EQ(mPlayerContext->protectionEvent[mediaType], nullptr);
+}
+
+// Regression for the other-track fallback that moved from SendGstEvents into SendHelper:
+// only the audio track has a queued event, and the video first buffer must still push it.
+TEST_F(InterfacePlayerTests, SendHelper_FirstBufferFallsBackToOtherTrackProtectionEvent)
+{
+	const char *protSystemId = "test-system-id";
+	const char initData[] = "test-init-data";
+	size_t initDataSize = sizeof(initData);
+	int mediaType = eGST_MEDIATYPE_VIDEO;
+	GstBuffer gst_buffer = {};
+	GstEvent audioEvent = {};
+	GstPad pad = {};
+	std::vector<std::pair<GstPad *, GstEvent *>> pushes;
+	WrappedBufferCapture wrapped;
+
+	EXPECT_CALL(*g_mockGStreamer, gst_buffer_new_wrapped(NotNull(), initDataSize))
+		.WillRepeatedly(Return(&gst_buffer));
+	EXPECT_CALL(*g_mockGStreamer, gst_buffer_new_wrapped_full(_, _, _, _, _, _, _))
+		.WillRepeatedly(testing::Invoke([&wrapped, &gst_buffer](GstMemoryFlags, gpointer, gsize, gsize, gsize, gpointer userData, GDestroyNotify notify) {
+			wrapped.userData = userData;
+			wrapped.notify = notify;
+			return &gst_buffer;
+		}));
+	EXPECT_CALL(*g_mockGStreamer, gst_event_new_protection(_, &gst_buffer, _))
+		.WillOnce(Return(&audioEvent));
+	EXPECT_CALL(*g_mockGStreamer, gst_element_get_static_pad(_, _))
+		.WillRepeatedly(Return(&pad));
+	EXPECT_CALL(*g_mockGStreamer, gst_pad_push_event(_, _))
+		.WillRepeatedly(testing::Invoke([&pushes](GstPad *p, GstEvent *event) {
+			pushes.emplace_back(p, event);
+			return TRUE;
+		}));
+
+	mInterfaceGstPlayer->QueueProtectionEvent("cenc", protSystemId, initData, initDataSize, eGST_MEDIATYPE_AUDIO);
+	ASSERT_EQ(mPlayerContext->protectionEvent[eGST_MEDIATYPE_AUDIO], &audioEvent);
+	ASSERT_EQ(mPlayerContext->protectionEvent[mediaType], nullptr);
+
+	gst_media_stream *stream = &mPlayerContext->stream[mediaType];
+	stream->format = GST_FORMAT_ISO_BMFF;
+	stream->sourceConfigured = true;
+	stream->resetPosition = true;
+
+	static const uint8_t payload[16] = {};
+	MediaSample sample;
+	sample.mData = std::shared_ptr<const uint8_t>(payload, [](const uint8_t *) {});
+	sample.mDataSize = sizeof(payload);
+
+	bool discontinuity = false;
+	bool notifyFirstBufferProcessed = false;
+	bool sendNewSegmentEvent = false;
+	bool resetTrickUTC = false;
+	bool firstBufferPushed = false;
+	bool pushed = mInterfaceGstPlayer->SendHelper(mediaType, std::move(sample), false, discontinuity,
+		notifyFirstBufferProcessed, sendNewSegmentEvent, resetTrickUTC, firstBufferPushed);
+
+	EXPECT_TRUE(pushed);
+	EXPECT_NE(std::find(pushes.begin(), pushes.end(), std::make_pair(&pad, &audioEvent)), pushes.end());
+
+	if (wrapped.notify)
+	{
+		wrapped.notify(wrapped.userData);
+	}
+	mInterfaceGstPlayer->ClearProtectionEvent();
+}
+
+// Regression for the selection/push race: the queued event is cleared after SendHelper has selected
+// and ref'd it, but before SendGstEvents pushes it. With the lock held across select+ref, the
+// reference keeps the event alive, so the push must still see a live event and consume it.
+TEST_F(InterfacePlayerTests, SendHelper_SelectedProtectionEventSurvivesClearBeforePush)
+{
+	const char *protSystemId = "test-system-id";
+	const char initData[] = "test-init-data";
+	size_t initDataSize = sizeof(initData);
+	int mediaType = eGST_MEDIATYPE_VIDEO;
+	GstBuffer gst_buffer = {};
+	GstEvent gst_event = {};
+	GstPad pad = {};
+	gst_event.mini_object.refcount = 1;	// the reference owned by the queue
+	bool freed = false;
+	bool useAfterFree = false;
+	bool clearFired = false;
+	int pushCount = 0;
+	WrappedBufferCapture wrapped;
+
+	EXPECT_CALL(*g_mockGStreamer, gst_buffer_new_wrapped(NotNull(), initDataSize))
+		.WillRepeatedly(Return(&gst_buffer));
+	EXPECT_CALL(*g_mockGStreamer, gst_buffer_new_wrapped_full(_, _, _, _, _, _, _))
+		.WillRepeatedly(testing::Invoke([&wrapped, &gst_buffer](GstMemoryFlags, gpointer, gsize, gsize, gsize, gpointer userData, GDestroyNotify notify) {
+			wrapped.userData = userData;
+			wrapped.notify = notify;
+			return &gst_buffer;
+		}));
+	EXPECT_CALL(*g_mockGStreamer, gst_event_new_protection(StrEq(protSystemId), &gst_buffer, _))
+		.WillRepeatedly(Return(&gst_event));
+
+	// Reference counting on the event: a ref increments; an unref or a push-consume decrements,
+	// and reaching zero marks the event freed. Any ref or push after that is a use-after-free.
+	EXPECT_CALL(*g_mockGStreamer, gst_mini_object_ref(_))
+		.WillRepeatedly(testing::Invoke([&](GstMiniObject *obj) {
+			if (obj == &gst_event.mini_object)
+			{
+				if (freed) useAfterFree = true;
+				gst_event.mini_object.refcount++;
+			}
+			return obj;
+		}));
+	EXPECT_CALL(*g_mockGStreamer, gst_mini_object_unref(_))
+		.WillRepeatedly(testing::Invoke([&](GstMiniObject *obj) {
+			if (obj == &gst_event.mini_object)
+			{
+				if (freed) useAfterFree = true;
+				if (--gst_event.mini_object.refcount == 0) freed = true;
+			}
+		}));
+	// SendGstEvents reaches the pad lookup after SendHelper has selected and ref'd the event and
+	// before it pushes. Clear the queue at that point, as a DRM thread could.
+	EXPECT_CALL(*g_mockGStreamer, gst_element_get_static_pad(_, _))
+		.WillRepeatedly(testing::Invoke([&](GstElement *, const gchar *) {
+			if (!clearFired)
+			{
+				clearFired = true;
+				mInterfaceGstPlayer->ClearProtectionEvent();
+			}
+			return &pad;
+		}));
+	EXPECT_CALL(*g_mockGStreamer, gst_pad_push_event(_, _))
+		.WillRepeatedly(testing::Invoke([&](GstPad *, GstEvent *event) {
+			if (event == &gst_event)
+			{
+				pushCount++;
+				if (freed) useAfterFree = true;
+				// the push consumes the reference SendHelper took
+				if (--gst_event.mini_object.refcount == 0) freed = true;
+			}
+			return TRUE;
+		}));
+
+	mInterfaceGstPlayer->QueueProtectionEvent("cenc", protSystemId, initData, initDataSize, mediaType);
+	ASSERT_EQ(mPlayerContext->protectionEvent[mediaType], &gst_event);
+
+	gst_media_stream *stream = &mPlayerContext->stream[mediaType];
+	stream->format = GST_FORMAT_ISO_BMFF;
+	stream->sourceConfigured = true;
+	stream->resetPosition = true;
+
+	static const uint8_t payload[16] = {};
+	MediaSample sample;
+	sample.mData = std::shared_ptr<const uint8_t>(payload, [](const uint8_t *) {});
+	sample.mDataSize = sizeof(payload);
+
+	bool discontinuity = false;
+	bool notifyFirstBufferProcessed = false;
+	bool sendNewSegmentEvent = false;
+	bool resetTrickUTC = false;
+	bool firstBufferPushed = false;
+	bool pushed = mInterfaceGstPlayer->SendHelper(mediaType, std::move(sample), false, discontinuity,
+		notifyFirstBufferProcessed, sendNewSegmentEvent, resetTrickUTC, firstBufferPushed);
+
+	EXPECT_TRUE(clearFired);
+	EXPECT_TRUE(pushed);
+	EXPECT_FALSE(useAfterFree);
+	EXPECT_EQ(pushCount, 1);
+	EXPECT_TRUE(freed);
+
+	if (wrapped.notify)
+	{
+		wrapped.notify(wrapped.userData);
+	}
 }
 
 TEST_F(InterfacePlayerTests, Pause_Success)
