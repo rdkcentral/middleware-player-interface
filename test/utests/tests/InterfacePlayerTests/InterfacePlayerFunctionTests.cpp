@@ -2529,6 +2529,16 @@ TEST_F(InterfacePlayerTests, SendHelper_SelectedProtectionEventSurvivesClearBefo
 		.WillRepeatedly(testing::Invoke([&](GstMiniObject *obj) {
 			if (obj == &gst_event.mini_object)
 			{
+				int lockResult = 0;
+				std::thread contender([&]() {
+					lockResult = pthread_mutex_trylock(&mInterfaceGstPlayer->mProtectionLock);
+					if (lockResult == 0)
+					{
+						pthread_mutex_unlock(&mInterfaceGstPlayer->mProtectionLock);
+					}
+				});
+				contender.join();
+				EXPECT_NE(lockResult, 0);
 				if (freed) useAfterFree = true;
 				gst_event.mini_object.refcount++;
 			}
