@@ -1174,7 +1174,7 @@ TEST_F(InterfacePlayerTests, SendGstEvents_PendingSeek)
 	EXPECT_CALL(*g_mockGStreamer, gst_element_seek_simple(GST_ELEMENT(stream->source), GST_FORMAT_TIME, GST_SEEK_FLAG_FLUSH, mPlayerContext->seekPosition * GST_SECOND))
 		.WillOnce(Return(TRUE));
 
-	mInterfacePrivatePlayer->SendGstEvents(mediaType, pts,mPlayerConfigParams->enableGstPosQuery , mPlayerConfigParams->enablePTSReStamp, mPlayerConfigParams->vodTrickModeFPS);
+	mInterfacePrivatePlayer->SendGstEvents(mediaType, pts,mPlayerConfigParams->enableGstPosQuery , mPlayerConfigParams->enablePTSReStamp, mPlayerConfigParams->vodTrickModeFPS, nullptr);
 
 	EXPECT_FALSE(stream->pendingSeek);
 }
@@ -1190,7 +1190,7 @@ TEST_F(InterfacePlayerTests, SendGstEvents_NoPendingSeek)
 	stream->pendingSeek = false;
 	stream->source = &gst_element_pipeline;
 
-	mInterfacePrivatePlayer->SendGstEvents(mediaType, pts,mPlayerConfigParams->enableGstPosQuery , mPlayerConfigParams->enablePTSReStamp, mPlayerConfigParams->vodTrickModeFPS);
+	mInterfacePrivatePlayer->SendGstEvents(mediaType, pts,mPlayerConfigParams->enableGstPosQuery , mPlayerConfigParams->enablePTSReStamp, mPlayerConfigParams->vodTrickModeFPS, nullptr);
 
 	EXPECT_FALSE(stream->pendingSeek);
 }
@@ -1216,7 +1216,7 @@ TEST_F(InterfacePlayerTests, SendGstEvents_ProtectionEventOtherTrack)
 		.WillRepeatedly(Return(TRUE));
 	EXPECT_CALL(*g_mockGStreamer, gst_object_unref(_)).Times(2);
 
-	mInterfacePrivatePlayer->SendGstEvents(mediaType, pts,mPlayerConfigParams->enableGstPosQuery , mPlayerConfigParams->enablePTSReStamp, mPlayerConfigParams->vodTrickModeFPS);
+	mInterfacePrivatePlayer->SendGstEvents(mediaType, pts,mPlayerConfigParams->enableGstPosQuery , mPlayerConfigParams->enablePTSReStamp, mPlayerConfigParams->vodTrickModeFPS, nullptr);
 
 	EXPECT_FALSE(stream->resetPosition);
 }
@@ -1240,7 +1240,7 @@ TEST_F(InterfacePlayerTests, SendGstEvents_ProtectionEventSameTrack)
 		.WillRepeatedly(Return(FALSE));
 	EXPECT_CALL(*g_mockGStreamer, gst_object_unref(_)).Times(2);
 
-	mInterfacePrivatePlayer->SendGstEvents(mediaType, pts,mPlayerConfigParams->enableGstPosQuery , mPlayerConfigParams->enablePTSReStamp, mPlayerConfigParams->vodTrickModeFPS);
+	mInterfacePrivatePlayer->SendGstEvents(mediaType, pts,mPlayerConfigParams->enableGstPosQuery , mPlayerConfigParams->enablePTSReStamp, mPlayerConfigParams->vodTrickModeFPS, nullptr);
 
 	EXPECT_FALSE(stream->resetPosition);
 }
@@ -2351,6 +2351,59 @@ TEST_F(InterfacePlayerTests, Queue_and_ClearProtectionEvent)
 	EXPECT_NE(mPlayerContext->protectionEvent[mediaType],nullptr) ;
 
 	//test InterfacePlayerRDK::ClearProtectionEvent()
+	mInterfaceGstPlayer->ClearProtectionEvent();
+	EXPECT_EQ(mPlayerContext->protectionEvent[mediaType], nullptr);
+}
+
+// RDKEMW-27865: SendHelper selects and refs the queued protection event under mProtectionLock
+// on the first buffer, then hands the reference to SendGstEvents, which pushes it.
+TEST_F(InterfacePlayerTests, SendHelper_FirstBufferPushesQueuedProtectionEvent)
+{
+	std::string formatType = "cenc";
+	const char *protSystemId = "test-system-id";
+	const char initData[] = "test-init-data";
+	size_t initDataSize = sizeof(initData);
+	int mediaType = eGST_MEDIATYPE_VIDEO;
+	GstBuffer gst_buffer = {};
+	GstEvent gst_event = {};
+	std::vector<GstEvent *> pushedEvents;
+
+	EXPECT_CALL(*g_mockGStreamer, gst_buffer_new_wrapped(NotNull(), initDataSize))
+		.WillRepeatedly(Return(&gst_buffer));
+	EXPECT_CALL(*g_mockGStreamer, gst_event_new_protection(StrEq(protSystemId), &gst_buffer, StrEq(formatType.c_str())))
+		.WillRepeatedly(Return(&gst_event));
+	EXPECT_CALL(*g_mockGStreamer, gst_pad_push_event(_, _))
+		.WillRepeatedly(testing::Invoke([&pushedEvents](GstPad *, GstEvent *event) {
+			pushedEvents.push_back(event);
+			return TRUE;
+		}));
+
+	mInterfaceGstPlayer->QueueProtectionEvent(formatType, protSystemId, initData, initDataSize, mediaType);
+	ASSERT_EQ(mPlayerContext->protectionEvent[mediaType], &gst_event);
+
+	// Put the video stream in the state where SendHelper treats the sample as the first buffer
+	gst_media_stream *stream = &mPlayerContext->stream[mediaType];
+	stream->format = GST_FORMAT_ISO_BMFF;
+	stream->sourceConfigured = true;
+	stream->resetPosition = true;
+
+	static const uint8_t payload[16] = {};
+	MediaSample sample;
+	sample.mData = std::shared_ptr<const uint8_t>(payload, [](const uint8_t *) {});
+	sample.mDataSize = sizeof(payload);
+
+	bool discontinuity = false;
+	bool notifyFirstBufferProcessed = false;
+	bool sendNewSegmentEvent = false;
+	bool resetTrickUTC = false;
+	bool firstBufferPushed = false;
+	bool pushed = mInterfaceGstPlayer->SendHelper(mediaType, std::move(sample), false, discontinuity,
+		notifyFirstBufferProcessed, sendNewSegmentEvent, resetTrickUTC, firstBufferPushed);
+
+	EXPECT_TRUE(pushed);
+	// The queued event must be pushed exactly once
+	EXPECT_EQ(std::count(pushedEvents.begin(), pushedEvents.end(), &gst_event), 1);
+
 	mInterfaceGstPlayer->ClearProtectionEvent();
 	EXPECT_EQ(mPlayerContext->protectionEvent[mediaType], nullptr);
 }
