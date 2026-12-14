@@ -31,6 +31,7 @@
 #include <stdio.h>
 #include <cstdarg>
 #include <thread>
+#include "rdk_perf.h"
 
 #include "gst/video/gstvideotimecode.h"
 #include "gst/video/gstvideometa.h"
@@ -389,16 +390,21 @@ int OCDMGSTSessionAdapter::decrypt(GstBuffer *keyIDBuffer, GstBuffer *ivBuffer, 
 int OCDMGSTSessionAdapter::decrypt(const uint8_t *f_pbIV, uint32_t f_cbIV, const uint8_t *payloadData, uint32_t payloadDataSize, uint8_t **ppOpaqueData)
 {
 	int retValue = -1;
+	RDKPerf* decrypt_perf_total = new RDKPerf("session_decrypt_total");
 
 	if (m_pOpenCDMSession)
 	{
 		if (!verifyOutputProtection())
 		{
+			delete decrypt_perf_total;
 			return HDCP_COMPLIANCE_CHECK_FAILURE;
 		}
 		else
 		{
+			RDKPerf* decrypt_perf_wait = new RDKPerf("session_decrypt_wait");
 			std::lock_guard<std::mutex> guard(decryptMutex);
+			delete decrypt_perf_wait;
+			RDKPerf* decrypt_perf = new RDKPerf("session_decrypt");
 			EncryptionScheme encScheme = AesCtr_Cenc;
 			EncryptionPattern pattern = {0};
 			/* CID:313718 - Waiting while holding a lock, got detected due to usage of external API. It may be replaced if approach is redesigned in future */
@@ -428,8 +434,10 @@ int OCDMGSTSessionAdapter::decrypt(const uint8_t *f_pbIV, uint32_t f_cbIV, const
 					retValue = HDCP_COMPLIANCE_CHECK_FAILURE;
 				}
 			}
+			delete decrypt_perf;
 		}
 	}
+	delete decrypt_perf_total;
 	return retValue;
 }
 

@@ -35,6 +35,7 @@
 #include <memory>
 #include <unordered_map>
 #include "PlayerLogManager.h"
+#include "rdk_perf.h"
 #if OPENSSL_VERSION_NUMBER >= 0x10100000L
 #define OPEN_SSL_CONTEXT mOpensslCtx
 #else
@@ -296,7 +297,11 @@ DrmReturn AesDec::Decrypt( int bucketTypeIn, void *encryptedDataPtr, size_t encr
 	DrmProfilerBucketType bucketType = (DrmProfilerBucketType)bucketTypeIn;
 	DrmReturn err = eDRM_ERROR;
 
+	RDKPerf* decrypt_perf_total = new RDKPerf("session_decrypt_total");
+	RDKPerf* decrypt_perf_wait = new RDKPerf("session_decrypt_wait");
 	std::unique_lock<std::mutex> lock(mMutex);
+	delete decrypt_perf_wait;
+	RDKPerf* decrypt_perf = new RDKPerf("session_decrypt");
 	if (mDrmState == eDRM_ACQUIRING_KEY)
 	{
 		WaitForKeyAcquireCompleteUnlocked(timeInMs, err, lock);
@@ -350,6 +355,8 @@ DrmReturn AesDec::Decrypt( int bucketTypeIn, void *encryptedDataPtr, size_t encr
 	{
 		MW_LOG_ERR( "AesDec::key acquisition failure! mDrmState = %d",(int)mDrmState);
 	}
+	delete decrypt_perf;
+	delete decrypt_perf_total;
 	return err;
 }
 

@@ -24,16 +24,22 @@
 
 #include "OcdmBasicSessionAdapter.h"
 #include "PlayerLogManager.h"
+#include "rdk_perf.h"
 
 int OCDMBasicSessionAdapter::decrypt(const uint8_t *f_pbIV, uint32_t f_cbIV, const uint8_t *payloadData,
 										 uint32_t payloadDataSize, uint8_t **ppOpaqueData)
 {
+	RDKPerf* decrypt_perf_total = new RDKPerf("session_decrypt_total");
 	if (!verifyOutputProtection())
 	{
+		delete decrypt_perf_total;
 		return HDCP_COMPLIANCE_CHECK_FAILURE;
 	}
 
+	RDKPerf* decrypt_perf_wait = new RDKPerf("session_decrypt_wait");
 	std::lock_guard<std::mutex> guard(decryptMutex);
+	delete decrypt_perf_wait;
+	RDKPerf* decrypt_perf = new RDKPerf("session_decrypt");
 
 	uint8_t *dataToSend = const_cast<uint8_t *>(payloadData);
 	uint32_t sizeToSend = payloadDataSize;
@@ -44,6 +50,8 @@ int OCDMBasicSessionAdapter::decrypt(const uint8_t *f_pbIV, uint32_t f_cbIV, con
 		if (!m_drmHelper->getMemorySystem()->encode(payloadData, payloadDataSize, vdata))
 		{
 			MW_LOG_WARN("Failed to encode memory for transmission");
+			delete decrypt_perf;
+			delete decrypt_perf_total;
 			return -1;
 		}
 		sizeToSend = (uint32_t)vdata.size();
@@ -72,8 +80,12 @@ int OCDMBasicSessionAdapter::decrypt(const uint8_t *f_pbIV, uint32_t f_cbIV, con
 		if (!m_drmHelper->getMemorySystem()->decode(dataToSend, sizeToSend, const_cast<uint8_t*>(payloadData), payloadDataSize))
 		{
 			MW_LOG_WARN("Failed to decode memory for transmission");
+			delete decrypt_perf;
+			delete decrypt_perf_total;
 			return -1;
 		}
 	}	
+	delete decrypt_perf;
+	delete decrypt_perf_total;
 	return retvalue;
 }
