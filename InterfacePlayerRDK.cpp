@@ -624,6 +624,7 @@ void InterfacePlayerRDK::ConfigurePipeline(StreamCodecInfo&& codecInfo,
 			configureStream[i] = true;
 		}
 
+		MW_LOG_MIL("Stream %d marked for reconfiguration: %d", i, configureStream[i]);
 		stream->resetPosition = true;
 		stream->eosReached = false;
 		stream->firstBufferProcessed = false;
@@ -1906,6 +1907,7 @@ void InterfacePlayerRDK::CancelPendingCallbacks()
 
 void InterfacePlayerRDK::ResetGstEvents()
 {
+	MW_LOG_MIL("InterfacePlayerRDK: Resetting Gst events");
 	for (int i = 0; i < GST_TRACK_COUNT; i++)
 	{
 		interfacePlayerPriv->gstPrivateContext->stream[i].resetPosition = true;
@@ -3128,6 +3130,7 @@ void InterfacePlayerPriv::SendGstEvents(int mediaType, GstClockTime pts, int ena
 			}
 		}
 	}
+	MW_LOG_MIL("Finished pushing protection event for media type: %d", type);
 	gst_object_unref(sourceEleSrcPad);
 	stream->resetPosition = false;
 }
@@ -3639,6 +3642,7 @@ bool InterfacePlayerRDK::SendHelper(int type, MediaSample&& sample, bool initFra
 		//gst_element_seek_simple(GST_ELEMENT(stream->source), GST_FORMAT_TIME, GST_SEEK_FLAG_NONE, pts);
 	}
 
+	MW_LOG_MIL("stream->resetPosition %d for media type: %d", stream->resetPosition, mediaType);
 	bool segmentEventSent = false;
 	bool isFirstBuffer = stream->resetPosition;
 	// Make sure source element is present before data is injected
