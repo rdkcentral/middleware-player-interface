@@ -389,7 +389,7 @@ class InterfacePlayerPriv
 		 * @param[in] mediaType stream type
 		 * @param[in] pts position value of first buffer
 		 */
-		void SendGstEvents(int mediaType, GstClockTime pts, int enableGstPosQuery, bool enablePTSReStamp, int vodTrickModeFPS);
+		void SendGstEvents(int mediaType, GstClockTime pts, int enableGstPosQuery, bool enablePTSReStamp, int vodTrickModeFPS, GstEvent *protectionEvent);
 
 		/**
 		 * @brief Sends a new segment event.

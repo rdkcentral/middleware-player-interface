@@ -45,6 +45,8 @@ public:
 	MOCK_METHOD(gboolean, gst_element_sync_state_with_parent, (GstElement *element));
 	MOCK_METHOD(void, gst_object_unref,(gpointer object));
 	MOCK_METHOD(void, gst_mini_object_unref,(GstMiniObject *mini_object));
+	MOCK_METHOD(GstMiniObject *, gst_mini_object_ref,(GstMiniObject *mini_object));
+	MOCK_METHOD(GstBuffer *, gst_buffer_new_wrapped_full, (GstMemoryFlags flags, gpointer data, gsize maxsize, gsize offset, gsize size, gpointer user_data, GDestroyNotify notify));
 
 	MOCK_METHOD(GstSample *,gst_app_sink_pull_sample,(GstAppSink *appsink));
 	MOCK_METHOD(GstStructure *,gst_app_sink_set_caps,(GstAppSink *appsink, const GstCaps *caps));
