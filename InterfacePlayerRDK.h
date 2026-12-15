@@ -112,49 +112,49 @@ enum MsgType
 
 struct BusEventData
 {
-	MsgType msgType;
+	MsgType msgType{MESSAGE_ERROR};
 	std::string msg;
 	std::string dbg_info;
-	bool setPlaybackRate;
-	bool firstBufferProcessed;
-	bool receivedFirstFrame;
+	bool setPlaybackRate{};
+	bool firstBufferProcessed{};
+	bool receivedFirstFrame{};
 };
 
 struct Configs
 {
 	std::string networkProxyValue;
-	bool gstreamerSubsEnabled;
-	bool tcpServerSink;
-	int tcpPort;
-	bool appSrcForProgressivePlayback;
-	bool seamlessAudioSwitch;
-	bool enablePTSReStamp;
+	bool gstreamerSubsEnabled{};
+	bool tcpServerSink{};
+	int tcpPort{};
+	bool appSrcForProgressivePlayback{};
+	bool seamlessAudioSwitch{};
+	bool enablePTSReStamp{};
 	std::string manifestUrl;
-	int media;
-	int videoBufBytes;
-	bool enableDisconnectSignals;
-	int eosInjectionMode;
-	bool enablePtsSync;
-	int framesToQueue;
-	int vodTrickModeFPS;
-	int enableGstPosQuery;
-	int audioBufBytes;
+	int media{};
+	int videoBufBytes{};
+	bool enableDisconnectSignals{};
+	int eosInjectionMode{};
+	bool enablePtsSync{};
+	int framesToQueue{};
+	int vodTrickModeFPS{};
+	int enableGstPosQuery{};
+	int audioBufBytes{};
 	std::string networkProxy;
-	float progressTimer;
-	bool audioOnlyMode;
-	bool enableRectPropertyCfg;
-	bool audioDecoderStreamSync;
-	bool gstreamerBufferingBeforePlay;
-	bool seiTimeCode;
-	bool useWesterosSink;
-	bool useRialtoSink;
-	bool gstLogging;
-	bool progressLogging;
-	bool monitorAV;
-	bool disableUnderflow;
-	int monitorAvsyncThresholdPositiveMs;
-	int monitorAvsyncThresholdNegativeMs;
-	int monitorAvJumpThresholdMs;
+	float progressTimer{};
+	bool audioOnlyMode{};
+	bool enableRectPropertyCfg{};
+	bool audioDecoderStreamSync{};
+	bool gstreamerBufferingBeforePlay{};
+	bool seiTimeCode{};
+	bool useWesterosSink{};
+	bool useRialtoSink{};
+	bool gstLogging{};
+	bool progressLogging{};
+	bool monitorAV{};
+	bool disableUnderflow{};
+	int monitorAvsyncThresholdPositiveMs{};
+	int monitorAvsyncThresholdNegativeMs{};
+	int monitorAvJumpThresholdMs{};
 };
 
 

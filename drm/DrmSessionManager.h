@@ -141,18 +141,18 @@ typedef enum{
 }DrmRequestType;
 
 struct configs{
-    bool mUseSecManager;
-    int mLicenseRetryWaitTime;
-    int mDrmNetworkTimeout;
-    int mDrmStallTimeout;
-    int mCurlConnectTimeout;
-    bool mCurlLicenseLogging;
-    bool mRuntimeDRMConfig;
-    int mContentProtectionDataUpdateTimeout;
-    bool mEnablePROutputProtection;
-    bool  mPropagateURIParam;
-    bool mIsFakeTune;
-    bool mIsWVKIDWorkaround;
+    bool mUseSecManager{};
+    int mLicenseRetryWaitTime{};
+    int mDrmNetworkTimeout{};
+    int mDrmStallTimeout{};
+    int mCurlConnectTimeout{};
+    bool mCurlLicenseLogging{};
+    bool mRuntimeDRMConfig{};
+    int mContentProtectionDataUpdateTimeout{};
+    bool mEnablePROutputProtection{};
+    bool mPropagateURIParam{};
+    bool mIsFakeTune{};
+    bool mIsWVKIDWorkaround{};
 };
 /**
  *  @class	DrmSessionManager
