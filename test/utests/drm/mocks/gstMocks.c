@@ -96,8 +96,38 @@ void MockGstBufferClearMapData(void)
 	memset(mockMappedBuffers, 0, sizeof(mockMappedBuffers));
 }
 
+/* Buffers created by gst_buffer_new_allocate() keep real storage so that gst_buffer_fill() and gst_buffer_map() round-trip data. */
+typedef struct MockAllocatedBuffer
+{
+	GstBuffer *buffer;
+	guint8 *data;
+	gsize size;
+	struct MockAllocatedBuffer *next;
+} MockAllocatedBuffer;
+
+static MockAllocatedBuffer *mockAllocatedBuffers = NULL;
+
+static MockAllocatedBuffer *findAllocatedBuffer(GstBuffer *buffer)
+{
+	for (MockAllocatedBuffer *entry = mockAllocatedBuffers; entry; entry = entry->next)
+	{
+		if (buffer && entry->buffer == buffer)
+		{
+			return entry;
+		}
+	}
+	return NULL;
+}
+
 gboolean gst_buffer_map(GstBuffer *buffer, GstMapInfo *info, GstMapFlags flags)
 {
+	MockAllocatedBuffer *allocated = findAllocatedBuffer(buffer);
+	if (allocated)
+	{
+		info->data = allocated->data;
+		info->size = allocated->size;
+		return TRUE;
+	}
 	for (int i = 0; i < MOCK_GST_MAX_MAPPED_BUFFERS; i++)
 	{
 		if (buffer && mockMappedBuffers[i].buffer == buffer)
@@ -116,6 +146,33 @@ gboolean gst_buffer_map(GstBuffer *buffer, GstMapInfo *info, GstMapFlags flags)
 }
 
 void gst_buffer_unmap(GstBuffer *buffer, GstMapInfo *info)
+{
+}
+
+GstBuffer *gst_buffer_new_allocate(GstAllocator *allocator, gsize size, GstAllocationParams *params)
+{
+	MockAllocatedBuffer *entry = g_new0(MockAllocatedBuffer, 1);
+	entry->buffer = g_new0(GstBuffer, 1);
+	entry->data = g_malloc0(size ? size : 1);
+	entry->size = size;
+	entry->next = mockAllocatedBuffers;
+	mockAllocatedBuffers = entry;
+	return entry->buffer;
+}
+
+gsize gst_buffer_fill(GstBuffer *buffer, gsize offset, gconstpointer src, gsize size)
+{
+	MockAllocatedBuffer *entry = findAllocatedBuffer(buffer);
+	if (!entry || offset > entry->size)
+	{
+		return 0;
+	}
+	gsize count = size < entry->size - offset ? size : entry->size - offset;
+	memcpy(entry->data + offset, src, count);
+	return count;
+}
+
+void gst_mini_object_unref(GstMiniObject *mini_object)
 {
 }
 
