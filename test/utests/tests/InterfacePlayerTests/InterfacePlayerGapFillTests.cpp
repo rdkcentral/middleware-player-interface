@@ -123,6 +123,7 @@ protected:
 		g_mockGStreamer = new NiceMock<MockGStreamer>();
 		g_mockGLib = new NiceMock<MockGLib>();
 		g_mockGstHandlerControl = new NiceMock<MockGstHandlerControl>();
+		ON_CALL(*g_mockGStreamer, gst_object_ref(_)).WillByDefault(::testing::Invoke([](gpointer object) { return object; }));
 		ON_CALL(*g_mockGstHandlerControl, isEnabled()).WillByDefault(Return(true));
 
 		ConstructAMPGstPlayer();
@@ -983,6 +984,8 @@ TEST_F(InterfacePlayerGapFillTests, EndOfStreamReached_TrickModeSignalsAudioAndS
 	mPlayerContext->rate = 4; // trickmode
 	GstElement subtitleSrc{};
 	mPlayerContext->stream[eGST_MEDIATYPE_SUBTITLE].source = &subtitleSrc;
+	EXPECT_CALL(*g_mockGStreamer, gst_object_ref(&subtitleSrc)).WillOnce(Return(&subtitleSrc));
+	EXPECT_CALL(*g_mockGStreamer, gst_object_unref(&subtitleSrc));
 	mInterfaceGstPlayer->EndOfStreamReached(eGST_MEDIATYPE_VIDEO, shouldHaltBuffering);
 	EXPECT_TRUE(mPlayerContext->stream[eGST_MEDIATYPE_VIDEO].eosReached);
 	EXPECT_TRUE(shouldHaltBuffering);
@@ -996,6 +999,8 @@ TEST_F(InterfacePlayerGapFillTests, EndOfStreamReached_NormalRateAudioEosCascade
 	GstElement subtitleSrc{};
 	mPlayerContext->stream[eGST_MEDIATYPE_AUDIO].eosReached = true;
 	mPlayerContext->stream[eGST_MEDIATYPE_SUBTITLE].source = &subtitleSrc;
+	EXPECT_CALL(*g_mockGStreamer, gst_object_ref(&subtitleSrc)).WillOnce(Return(&subtitleSrc));
+	EXPECT_CALL(*g_mockGStreamer, gst_object_unref(&subtitleSrc));
 	mInterfaceGstPlayer->EndOfStreamReached(eGST_MEDIATYPE_VIDEO, shouldHaltBuffering);
 	EXPECT_TRUE(mPlayerContext->stream[eGST_MEDIATYPE_SUBTITLE].eosReached);
 	mPlayerContext->stream[eGST_MEDIATYPE_SUBTITLE].source = nullptr;
