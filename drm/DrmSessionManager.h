@@ -173,6 +173,17 @@ protected:
 	std::unique_ptr<KeyIdEntries[]> cachedKeyIDs;
 	std::mutex cachedKeyMutex;
 private:
+	mutable std::mutex contentSecurityManagerSessionMutex;
+	ContentSecurityManagerSession getContentSecurityManagerSession() const
+	{
+		std::lock_guard<std::mutex> lock(contentSecurityManagerSessionMutex);
+		return mContentSecurityManagerSession;
+	}
+	void setContentSecurityManagerSession(const ContentSecurityManagerSession& session)
+	{
+		std::lock_guard<std::mutex> lock(contentSecurityManagerSessionMutex);
+		mContentSecurityManagerSession = session;
+	}
 	char* accessToken;
 	int accessTokenLen;
 	SessionMgrState sessionMgrState;
