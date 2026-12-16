@@ -142,6 +142,8 @@ public:
 		mInterfaceGstPlayer = nullptr;
 	}
 
+	GParamSpec mOutputProtectionModeSpec = {};
+
 	void SetupPipeline(Config_Params *setup)
 	{
 		GstElement gst_element_bin = {.object = {.name = (gchar *)"bin"}};
@@ -227,6 +229,10 @@ public:
 		{
 			EXPECT_CALL(*g_mockGStreamer, gst_element_factory_make(StrEq("rialtomsevideosink"), NULL))
 				.WillRepeatedly(Return(p_video_sink));
+			// RDKEMW-29488: request output protection notifications when the sink supports them
+			EXPECT_CALL(*g_mockGLib, g_object_class_find_property(_, StrEq("output-protection-mode")))
+				.WillRepeatedly(Return(&mOutputProtectionModeSpec));
+			EXPECT_CALL(*g_mockGLib, g_object_set(p_video_sink, StrEq("output-protection-mode"), Matcher<char *>(StrEq("notify")))).Times(1);
 			// IsGstreamerSubsEnabled fake impl returns false and hence EXPECT_CALL for subtitle pipeline is not required
 		}
 		else if (setup->usingWesteros)

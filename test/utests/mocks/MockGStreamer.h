@@ -66,6 +66,9 @@ public:
 	MOCK_METHOD(void, gst_app_src_set_stream_type, (GstAppSrc *appsrc, GstAppStreamType type));
 	MOCK_METHOD(gboolean, gst_element_seek_simple, (GstElement *element, GstFormat format, GstSeekFlags seek_flags,gint64 seek_pos));
 	MOCK_METHOD(const GValue *, gst_structure_get_value, (const GstStructure *structure, const gchar *fieldname));
+	MOCK_METHOD(const GstStructure *, gst_message_get_structure, (GstMessage *message));
+	MOCK_METHOD(gboolean, gst_structure_has_name, (const GstStructure *structure, const gchar *name));
+	MOCK_METHOD(const gchar *, gst_structure_get_string, (const GstStructure *structure, const gchar *fieldname));
 	MOCK_METHOD(guint64, g_value_get_uint64, (const GValue *value));
 	MOCK_METHOD(void, gst_structure_free, (GstStructure *structure));
 	MOCK_METHOD(gboolean,gst_element_query, (GstElement *element, GstQuery *query));

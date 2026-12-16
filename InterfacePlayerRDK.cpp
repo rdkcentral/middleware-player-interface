@@ -291,7 +291,7 @@ rate(GST_NORMAL_PLAY_RATE), zoom(GST_VIDEO_ZOOM_NONE), videoMuted(false), audioM
 audioVolume(1.0), eosCallbackIdleTaskId(GST_TASK_ID_INVALID), eosCallbackIdleTaskPending(false),
 firstFrameReceived(false), pendingPlayState(false), decoderHandleNotified(false),
 firstFrameCallbackIdleTaskId(GST_TASK_ID_INVALID), firstFrameCallbackIdleTaskPending(false),
-using_westerossink(false), usingRialtoSink(false), usingClosedCaptionsControl(false), pauseOnStartPlayback(false), eosSignalled(false),
+using_westerossink(false), usingRialtoSink(false), outputProtectionRestricted(false), usingClosedCaptionsControl(false), pauseOnStartPlayback(false), eosSignalled(false),
 buffering_enabled(FALSE), buffering_in_progress(FALSE), buffering_timeout_cnt(0),
 buffering_target_state(GST_STATE_NULL),
 lastKnownPTS(0), ptsUpdatedTimeMS(0), ptsCheckForEosOnUnderflowIdleTaskId(GST_TASK_ID_INVALID),
@@ -1103,6 +1103,73 @@ std::string InterfacePlayerRDK::GetPreferredDRM() const
 }
 
 /**
+ * @brief RDKEMW-29488: request output protection (HDCP) notifications from rialtomsevideosink.
+ *        In "notify" mode the sink posts a "rialto-output-protection" element message on HDCP loss and
+ *        recovery, and still posts "HDCPProtectionFailure" on recovery, so the AAMP retune path is unchanged.
+ *        Older rialto-gstreamer versions without the property keep their legacy behaviour.
+ * @param[in] vidsink rialto video sink
+ */
+static void ConfigureRialtoOutputProtection(GstElement *vidsink)
+{
+	if (g_object_class_find_property(G_OBJECT_GET_CLASS(vidsink), "output-protection-mode"))
+	{
+		g_object_set(vidsink, "output-protection-mode", "notify", NULL);
+		MW_LOG_MIL("rialtomsevideosink output-protection-mode=notify");
+	}
+	else
+	{
+		MW_LOG_INFO("rialtomsevideosink has no output-protection-mode property, using legacy HDCP handling");
+	}
+}
+
+/**
+ * @brief Handle "rialto-output-protection" element messages posted by rialtomsevideosink in notify mode.
+ *        Frames stay dropped while output is restricted; the restored transition is followed by the
+ *        existing HDCPProtectionFailure application message which triggers the AAMP retune.
+ * @retval true if the message was an output protection message
+ */
+static bool HandleOutputProtectionMessage(GstMessage *msg, InterfacePlayerRDK *pInterfacePlayerRDK, InterfacePlayerPriv *privatePlayer)
+{
+	const GstStructure *msgS = gst_message_get_structure(msg);
+	if (!msgS || !gst_structure_has_name(msgS, "rialto-output-protection"))
+	{
+		return false;
+	}
+	GstElement *videoSink = privatePlayer->gstPrivateContext->video_sink;
+	if (!videoSink || GST_MESSAGE_SRC(msg) != GST_OBJECT(videoSink))
+	{
+		MW_LOG_INFO("Ignoring output protection message from inactive sink %s", GST_OBJECT_NAME(GST_MESSAGE_SRC(msg)));
+		return true;
+	}
+	const gchar *state = gst_structure_get_string(msgS, "state");
+	const gchar *mediaType = gst_structure_get_string(msgS, "media-type");
+	const bool restricted = (state && 0 == strcmp(state, "restricted"));
+	if (!restricted && !(state && 0 == strcmp(state, "restored")))
+	{
+		MW_LOG_WARN("Ignoring output protection message with invalid state %s", state ? state : "null");
+		return true;
+	}
+	if (restricted == privatePlayer->gstPrivateContext->outputProtectionRestricted)
+	{
+		MW_LOG_INFO("Ignoring duplicate output protection state %s", state);
+		return true;
+	}
+	privatePlayer->gstPrivateContext->outputProtectionRestricted = restricted;
+	MW_LOG_WARN("Output protection %s (media-type %s), %s", state, mediaType ? mediaType : "unknown",
+				restricted ? "protected frames are dropped until HDCP recovers" : "waiting for HDCPProtectionFailure to retune");
+
+	BusEventData busEvent;
+	busEvent.firstBufferProcessed = false;
+	busEvent.setPlaybackRate = false;
+	busEvent.receivedFirstFrame = false;
+	busEvent.msgType = MESSAGE_APPLICATION;
+	busEvent.msg = std::string("rialto-output-protection, state=") + state;
+	busEvent.dbg_info = "N/A";
+	pInterfacePlayerRDK->busMessageCallback(std::move(busEvent));
+	return true;
+}
+
+/**
  * @brief Called from the mainloop when a message is available on the bus
  * @param[in] bus the GstBus that sent the message
  * @param[in] msg the GstMessage
@@ -1110,6 +1177,7 @@ std::string InterfacePlayerRDK::GetPreferredDRM() const
  * @retval FALSE if the event source should be removed.
  */
 static gboolean bus_message(GstBus * bus, GstMessage * msg, InterfacePlayerRDK * pInterfacePlayerRDK);
+static void ConfigureRialtoOutputProtection(GstElement *vidsink);
 
 /**
  * @brief check if element is instance
@@ -1814,6 +1882,7 @@ void InterfacePlayerRDK::Stop(bool keepLastFrame)
 	 * should not have a significant performance impact.*/
 	interfacePlayerPriv->gstPrivateContext->syncControl.waitForDone(50, "bus_sync_handler");
 	interfacePlayerPriv->gstPrivateContext->aSyncControl.waitForDone(50, "bus_message");
+	interfacePlayerPriv->gstPrivateContext->outputProtectionRestricted = false;
 	interfacePlayerPriv->gstPrivateContext->bufferingTimeoutControl.waitForDone(50, "buffering_timeout");
 	interfacePlayerPriv->gstPrivateContext->callbackControl.disable();
 	DisconnectSignals();
@@ -2915,6 +2984,8 @@ int InterfacePlayerRDK::SetupStream(int streamId,  void *playerInstance, std::st
 					g_object_set(vidsink, "has-drm", FALSE, NULL);
 				}
 				interfacePlayerPriv->gstPrivateContext->video_sink = GST_ELEMENT(gst_object_ref(vidsink));
+				interfacePlayerPriv->gstPrivateContext->outputProtectionRestricted = false;
+				ConfigureRialtoOutputProtection(vidsink);
 
                                 // RDKEMW-18286: Set show-video-window=FALSE at sink creation time.
                                 // This is the EARLIEST possible point. The Rialto delegate will queue
@@ -5195,8 +5266,10 @@ static gboolean bus_message(GstBus * bus, GstMessage * msg, InterfacePlayerRDK *
 			MW_LOG_TRACE("GST_MESSAGE_RESET_TIME %llu\n", (unsigned long long)running_time);
 			break;
 
-		case GST_MESSAGE_STREAM_STATUS:
 		case GST_MESSAGE_ELEMENT:	// can be used to collect pts, dts, pid
+			HandleOutputProtectionMessage(msg, pInterfacePlayerRDK, privatePlayer);
+			break;
+		case GST_MESSAGE_STREAM_STATUS:
 		case GST_MESSAGE_DURATION:
 		case GST_MESSAGE_LATENCY:
 			break;
