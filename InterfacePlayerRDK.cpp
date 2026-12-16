@@ -2457,12 +2457,35 @@ void InterfacePlayerRDK::InitializeSourceForPlayer(void *PlayerInstance, void * 
 		int MaxGstVideoBufBytes = m_gstConfigParam->videoBufBytes;
 		MW_LOG_INFO("Setting gst Video buffer max bytes to %d", MaxGstVideoBufBytes);
 		g_object_set(source, "max-bytes", (guint64)MaxGstVideoBufBytes, NULL);			/* Sets the maximum video buffer bytes as per configuration*/
-		if( privatePlayer->gstPrivateContext->usingRialtoSink &&
-		   !privatePlayer->socInterface->IsVideoMaster(privatePlayer->gstPrivateContext->video_sink) )
+		if( privatePlayer->gstPrivateContext->usingRialtoSink )
 		{
-			// This property is required so that the segment event sent via gst_app_src_push_sample
-			MW_LOG_INFO("Setting handle-segment-change to 1");
-			g_object_set(source, "handle-segment-change", TRUE, NULL);
+			// Take a reference on the sink under the video sourceLock, the lock that publishes and detaches it,
+			// so teardown cannot free it during the master query.
+			GstElement *sinkRef = NULL;
+			pthread_mutex_lock(&stream->sourceLock);
+			if (privatePlayer->gstPrivateContext->video_sink)
+			{
+				sinkRef = GST_ELEMENT(gst_object_ref(privatePlayer->gstPrivateContext->video_sink));
+			}
+			pthread_mutex_unlock(&stream->sourceLock);
+
+			// Without a sink there is nothing to query, so the property is left at its default.
+			bool isVideoMaster = true;
+			if (sinkRef)
+			{
+				isVideoMaster = privatePlayer->socInterface->IsVideoMaster(sinkRef);
+				gst_object_unref(sinkRef);
+			}
+			else
+			{
+				MW_LOG_WARN("No video sink while initializing the video source; skipping the video-master query");
+			}
+			if (!isVideoMaster)
+			{
+				// This property is required so that the segment event sent via gst_app_src_push_sample
+				MW_LOG_INFO("Setting handle-segment-change to 1");
+				g_object_set(source, "handle-segment-change", TRUE, NULL);
+			}
 		}
 	}
 	else if (eGST_MEDIATYPE_AUDIO == mediaType)
@@ -5911,8 +5934,8 @@ static GstBusSyncReply bus_sync_handler(GstBus * bus, GstMessage * msg, Interfac
 					 g_object_get(pInterfacePlayerRDK->privateContext->pipeline, "video-sink", &videoSink, NULL); - reports NULL
 					 note: alternate "window-set" works as well
 					 */
-					privatePlayer->socInterface->DiscoverVideoSinkProperties(
-						privatePlayer->gstPrivateContext->video_sink);
+					// Use the sink this message owns. The shared slot may already be cleared or replaced by a teardown.
+					privatePlayer->socInterface->DiscoverVideoSinkProperties(GST_ELEMENT(msg->src));
 
 					if (privatePlayer->gstPrivateContext->usingRialtoSink)
 					{
