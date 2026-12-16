@@ -29,6 +29,8 @@
 #include <gst/gstplugin.h>
 #include <gst/gstpluginfeature.h>
 #include <thread>
+#include <future>
+#include <chrono>
 #include <vector>
 
 
@@ -4022,3 +4024,133 @@ TEST_P(ConfigurePipelineShouldReconfigureTest, ConfigurePipeline_ShouldReconfigu
 	}
 }
 
+
+// RDKEMW-27866: sourceLock must not be held across blocking calls, and a push captured before a
+// teardown must be dropped rather than delivered to the torn-down source.
+
+static MediaSample MakeSourceLockTestSample()
+{
+	return MediaSample(std::vector<uint8_t>(16, 0x11), 1.0, 1.0, 0.04);
+}
+
+TEST_F(InterfacePlayerTests, SendHelper_PushDeliveredWhenSourceConfigured)
+{
+	GstElement appsrc = {.object = {.name = (gchar *)"appsrc"}};
+	gst_media_stream* stream = &mPlayerContext->stream[eGST_MEDIATYPE_VIDEO];
+	stream->format = GST_FORMAT_VIDEO_ES_H264;
+	stream->sourceConfigured = true;
+	stream->source = &appsrc;
+
+	ON_CALL(*g_mockGStreamer, gst_object_ref(_)).WillByDefault(::testing::Invoke([](gpointer p) { return p; }));
+	EXPECT_CALL(*g_mockGStreamer, gst_app_src_push_buffer(_, _))
+		.WillOnce(::testing::Invoke([](GstAppSrc *, GstBuffer *b) { gst_buffer_unref(b); return GST_FLOW_OK; }));
+
+	bool discontinuity = false, notifyFirst = false, sendSegment = false, resetTrick = false, firstPushed = false;
+	bool delivered = mInterfaceGstPlayer->SendHelper(eGST_MEDIATYPE_VIDEO, MakeSourceLockTestSample(), false,
+		discontinuity, notifyFirst, sendSegment, resetTrick, firstPushed);
+
+	EXPECT_TRUE(delivered);
+	stream->source = nullptr;
+}
+
+TEST_F(InterfacePlayerTests, SendHelper_PushDroppedWhenTornDownDuringSourceSetupWait)
+{
+	GstElement appsrc = {.object = {.name = (gchar *)"appsrc"}};
+	gst_media_stream* stream = &mPlayerContext->stream[eGST_MEDIATYPE_VIDEO];
+	stream->format = GST_FORMAT_VIDEO_ES_H264;
+	stream->sourceConfigured = false;
+	stream->source = &appsrc;
+
+	ON_CALL(*g_mockGStreamer, gst_object_ref(_)).WillByDefault(::testing::Invoke([](gpointer p) { return p; }));
+	// The stale sample must never reach the appsrc.
+	EXPECT_CALL(*g_mockGStreamer, gst_app_src_push_buffer(_, _)).Times(0);
+
+	// The injector is waiting for source setup. Teardown bumps the source generation, then a new
+	// setup marks the source configured again, so the injector wakes up holding a stale generation.
+	std::thread reconfigure([&]() {
+		std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		mInterfaceGstPlayer->TearDownStream(eGST_MEDIATYPE_VIDEO);
+		stream->sourceConfigured = true;
+	});
+
+	bool discontinuity = false, notifyFirst = false, sendSegment = false, resetTrick = false, firstPushed = false;
+	bool delivered = mInterfaceGstPlayer->SendHelper(eGST_MEDIATYPE_VIDEO, MakeSourceLockTestSample(), false,
+		discontinuity, notifyFirst, sendSegment, resetTrick, firstPushed);
+	reconfigure.join();
+
+	EXPECT_FALSE(delivered);
+	EXPECT_EQ(stream->source, nullptr);
+}
+
+TEST_F(InterfacePlayerTests, TearDownCompletesWhileInjectorBlockedInPush)
+{
+	GstElement appsrc = {.object = {.name = (gchar *)"appsrc"}};
+	gst_media_stream* stream = &mPlayerContext->stream[eGST_MEDIATYPE_VIDEO];
+	stream->format = GST_FORMAT_VIDEO_ES_H264;
+	stream->sourceConfigured = true;
+	stream->source = &appsrc;
+	mPlayerContext->pipeline = nullptr;
+
+	ON_CALL(*g_mockGStreamer, gst_object_ref(_)).WillByDefault(::testing::Invoke([](gpointer p) { return p; }));
+
+	// Models appsrc queue-full: push_buffer blocks until the test releases it.
+	std::promise<void> pushEntered;
+	std::promise<void> releasePush;
+	std::future<void> releaseFuture = releasePush.get_future();
+	EXPECT_CALL(*g_mockGStreamer, gst_app_src_push_buffer(_, _))
+		.WillOnce(::testing::Invoke([&](GstAppSrc *, GstBuffer *b) {
+			pushEntered.set_value();
+			releaseFuture.wait_for(std::chrono::seconds(5));
+			gst_buffer_unref(b);
+			return GST_FLOW_OK;
+		}));
+	std::future<void> pushEnteredFuture = pushEntered.get_future();
+
+	std::thread injector([&]() {
+		bool discontinuity = false, notifyFirst = false, sendSegment = false, resetTrick = false, firstPushed = false;
+		mInterfaceGstPlayer->SendHelper(eGST_MEDIATYPE_VIDEO, MakeSourceLockTestSample(), false,
+			discontinuity, notifyFirst, sendSegment, resetTrick, firstPushed);
+	});
+
+	EXPECT_EQ(pushEnteredFuture.wait_for(std::chrono::seconds(5)), std::future_status::ready);
+
+	// Teardown (Stop path) must not wait for the blocked push.
+	auto teardown = std::async(std::launch::async, [&]() { mInterfaceGstPlayer->TearDownStream(eGST_MEDIATYPE_VIDEO); });
+	std::future_status teardownStatus = teardown.wait_for(std::chrono::seconds(2));
+
+	releasePush.set_value();
+	injector.join();
+	teardown.wait();
+
+	EXPECT_EQ(teardownStatus, std::future_status::ready);
+	EXPECT_EQ(stream->source, nullptr);
+}
+
+TEST_F(InterfacePlayerTests, SendHelper_FlowErrorAfterTeardownDuringPushDoesNotAssert)
+{
+	GstElement appsrc = {.object = {.name = (gchar *)"appsrc"}};
+	gst_media_stream* stream = &mPlayerContext->stream[eGST_MEDIATYPE_VIDEO];
+	stream->format = GST_FORMAT_VIDEO_ES_H264;
+	stream->sourceConfigured = true;
+	stream->source = &appsrc;
+	mPlayerContext->pipeline = nullptr;
+
+	ON_CALL(*g_mockGStreamer, gst_object_ref(_)).WillByDefault(::testing::Invoke([](gpointer p) { return p; }));
+
+	// The stream is torn down while the push is in flight, and the appsrc then reports a flow error.
+	// That is expected for a torn-down source, so SendHelper must return instead of hitting the unexpected-error assert.
+	EXPECT_CALL(*g_mockGStreamer, gst_app_src_push_buffer(_, _))
+		.WillOnce(::testing::Invoke([&](GstAppSrc *, GstBuffer *b) {
+			mInterfaceGstPlayer->TearDownStream(eGST_MEDIATYPE_VIDEO);
+			gst_buffer_unref(b);
+			return GST_FLOW_ERROR;
+		}));
+
+	bool discontinuity = false, notifyFirst = false, sendSegment = false, resetTrick = false, firstPushed = false;
+	bool delivered = mInterfaceGstPlayer->SendHelper(eGST_MEDIATYPE_VIDEO, MakeSourceLockTestSample(), false,
+		discontinuity, notifyFirst, sendSegment, resetTrick, firstPushed);
+
+	EXPECT_TRUE(delivered);
+	EXPECT_FALSE(firstPushed);
+	EXPECT_EQ(stream->source, nullptr);
+}
