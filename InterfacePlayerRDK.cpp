@@ -73,17 +73,12 @@ static GstElement *StreamPeekSource(gst_media_stream *stream)
 
 static void StreamSetSourceConfigured(gst_media_stream *stream, bool configured)
 {
-	pthread_mutex_lock(&stream->sourceLock);
-	stream->sourceConfigured = configured;
-	pthread_mutex_unlock(&stream->sourceLock);
+	stream->sourceConfigured.store(configured);
 }
 
 static bool StreamIsSourceConfigured(gst_media_stream *stream)
 {
-	pthread_mutex_lock(&stream->sourceLock);
-	bool configured = stream->sourceConfigured;
-	pthread_mutex_unlock(&stream->sourceLock);
-	return configured;
+	return stream->sourceConfigured.load();
 }
 
 static void StreamSetFormat(gst_media_stream *stream, GstStreamOutputFormat format)
