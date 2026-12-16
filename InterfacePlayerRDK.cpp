@@ -123,15 +123,46 @@ static void StreamSetPendingSeek(gst_media_stream *stream, bool value)
  * reference is released after the lock is dropped. */
 static void StreamReplaceVideoSink(gst_media_stream *videoStream, GstElement **slot, GstElement *newSink)
 {
-	GstElement *ref = newSink ? GST_ELEMENT(gst_object_ref(newSink)) : NULL;
+	GstObject *fresh = NULL;
+	gst_object_replace(&fresh, GST_OBJECT(newSink));
 	pthread_mutex_lock(&videoStream->sourceLock);
 	GstElement *old = *slot;
-	*slot = ref;
+	*slot = GST_ELEMENT(fresh);
 	pthread_mutex_unlock(&videoStream->sourceLock);
 	if (old)
 	{
 		gst_object_unref(old);
 	}
+}
+
+/* Publishes newSource as the stream's source only while bin is still the stream's sinkbin. On success the
+ * generation it was published under is returned in *generation. On failure newSource is not stored and the
+ * caller keeps its reference. */
+static bool StreamPublishSourceForBin(gst_media_stream *stream, GObject *bin, GstElement *newSource, uint64_t *generation)
+{
+	pthread_mutex_lock(&stream->sourceLock);
+	bool current = ((GObject *)stream->sinkbin == bin);
+	GstElement *oldSource = NULL;
+	if (current)
+	{
+		oldSource = stream->source;
+		stream->source = newSource;
+		*generation = stream->sourceGeneration;
+	}
+	pthread_mutex_unlock(&stream->sourceLock);
+	g_clear_object(&oldSource);
+	return current;
+}
+
+/* Marks the source configured only if the stream has not been torn down since generation was captured. */
+static void StreamSetSourceConfiguredIfGeneration(gst_media_stream *stream, uint64_t generation)
+{
+	pthread_mutex_lock(&stream->sourceLock);
+	if (stream->sourceGeneration == generation)
+	{
+		stream->sourceConfigured = true;
+	}
+	pthread_mutex_unlock(&stream->sourceLock);
 }
 
 /* Returns the pending-seek flag and clears it in one locked step, but only while the caller's source
@@ -1715,12 +1746,20 @@ void InterfacePlayerRDK::TearDownStream(int type)
 	// references without the lock. An injector blocked in push_buffer therefore cannot stall this teardown.
 	GstElement *detachedSinkbin = NULL;
 	GstElement *detachedSource = NULL;
+	GstElement *detachedVideoSink = NULL;
 	GstElement *pipeline = NULL;
 	bool ccControl = false;
 	bool needsTeardown = false;
 	pthread_mutex_lock(&stream->sourceLock);
 	// Invalidate any push captured before this point; SendHelper drops it once it sees the new generation.
 	stream->sourceGeneration++;
+	if (mediaType == eGST_MEDIATYPE_VIDEO)
+	{
+		// Detach the video sink with the other references, so a later slow state change cannot pick up a
+		// replacement sink that was published in the meantime.
+		detachedVideoSink = interfacePlayerPriv->gstPrivateContext->video_sink;
+		interfacePlayerPriv->gstPrivateContext->video_sink = NULL;
+	}
 	ccControl = interfacePlayerPriv->gstPrivateContext->usingClosedCaptionsControl;
 	needsTeardown = (stream->format != GST_FORMAT_INVALID) ||
 		(mediaType == eGST_MEDIATYPE_SUBTITLE && (ccControl || stream->sinkbin || stream->source));
@@ -1816,12 +1855,6 @@ void InterfacePlayerRDK::TearDownStream(int type)
 	if (mediaType == eGST_MEDIATYPE_VIDEO)
 	{
 		g_clear_object(&interfacePlayerPriv->gstPrivateContext->video_dec);
-		// Detach the sink under the video sourceLock so SendHelper's locked snapshot never sees a freed pointer.
-		GstElement *detachedVideoSink = NULL;
-		pthread_mutex_lock(&stream->sourceLock);
-		detachedVideoSink = interfacePlayerPriv->gstPrivateContext->video_sink;
-		interfacePlayerPriv->gstPrivateContext->video_sink = NULL;
-		pthread_mutex_unlock(&stream->sourceLock);
 		g_clear_object(&detachedVideoSink);
 	}
 	else if (mediaType == eGST_MEDIATYPE_AUDIO)
@@ -2587,7 +2620,7 @@ static void element_setup_cb(void *playbin, void *element, void *instance)
  * @param[in] source pointer to appsrc instance to be initialized
  * @param[in] mediaType stream type
  */
-static void gstInitializeSource(void *_this, GObject *source, int iMediaType = eGST_MEDIATYPE_VIDEO)
+static void gstInitializeSource(void *_this, GObject *source, int iMediaType = eGST_MEDIATYPE_VIDEO, bool markConfigured = true)
 {
 
 	InterfacePlayerRDK* pInterfacePlayerRDK = (InterfacePlayerRDK*)_this;
@@ -2597,7 +2630,10 @@ static void gstInitializeSource(void *_this, GObject *source, int iMediaType = e
 	gst_media_stream *stream = &privatePlayer->gstPrivateContext->stream[mediaType];
 
 	pInterfacePlayerRDK->InitializeSourceForPlayer(pInterfacePlayerRDK,source, (int)mediaType);
-	StreamSetSourceConfigured(stream, true);
+	if (markConfigured)
+	{
+		StreamSetSourceConfigured(stream, true);
+	}
 }
 /**
  * @brief Callback when source is added by playbin
@@ -2637,15 +2673,23 @@ static void gst_found_source(GObject * object, GObject * orig, GParamSpec * pspe
 		stream = &privatePlayer->gstPrivateContext->stream[mediaType];
 		GstElement *newSource = NULL;
 		g_object_get(orig, pspec->name, &newSource, NULL);
+		uint64_t generation = 0;
 		if (!newSource || !GST_IS_APP_SRC(newSource))
 		{
 			MW_LOG_ERR("Invalid source element[%p] for track[%d]", newSource, mediaType);
 			g_clear_object(&newSource);
-			StreamSetSource(stream, nullptr);
+			StreamPublishSourceForBin(stream, object, nullptr, &generation);
 			return;
 		}
-		StreamSetSource(stream, newSource);
-		gstInitializeSource(pInterfacePlayerRDK, G_OBJECT(newSource), mediaType);
+		// A callback that lost the race to a teardown drops its appsrc and does not mark the source configured.
+		if (!StreamPublishSourceForBin(stream, object, newSource, &generation))
+		{
+			MW_LOG_WARN("Dropping source for track[%d]: its sinkbin was detached", mediaType);
+			g_clear_object(&newSource);
+			return;
+		}
+		gstInitializeSource(pInterfacePlayerRDK, G_OBJECT(newSource), mediaType, false);
+		StreamSetSourceConfiguredIfGeneration(stream, generation);
 		pInterfacePlayerRDK->mSourceSetupCV.notify_all();
 	}
 }
@@ -3237,14 +3281,13 @@ void InterfacePlayerPriv::SendGstEvents(int mediaType, GstClockTime pts, int ena
 		// Player's change in qtdemux so we don't need to query segment.start
 		// Enabling position query based progress reporting for non-westerossink configurations.
 		// Player will send a segment.start query if segmentStart is -1.
-		if (enableGstPosQuery && (enableOverride == FALSE))
+		gint64 newSegmentStart = (enableGstPosQuery && (enableOverride == FALSE)) ? -1 : 0;
+		pthread_mutex_lock(&stream->sourceLock);
+		if ((generation == UINT64_MAX) || (stream->sourceGeneration == generation))
 		{
-			gstPrivateContext->segmentStart = -1;
+			gstPrivateContext->segmentStart = newSegmentStart;
 		}
-		else
-		{
-			gstPrivateContext->segmentStart = 0;
-		}
+		pthread_mutex_unlock(&stream->sourceLock);
 	}
 
 	// isMp4DemuxPlayback might have protection events as it was originally ISO BMFF format
