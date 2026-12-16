@@ -58,6 +58,8 @@ protected:
 	{
 		g_mockPlayerUtils = new MockPlayerUtils();
 		g_mockGStreamer = new NiceMock<MockGStreamer>();
+		ON_CALL(*g_mockGStreamer, gst_object_ref(_)).WillByDefault(::testing::Invoke([](gpointer p) { return p; }));  // real ref returns its argument
+		ON_CALL(*g_mockGStreamer, gst_object_has_as_ancestor(_, _)).WillByDefault(Return(TRUE));  // video sink is owned by the bound sinkbin
 		ON_CALL(*g_mockGStreamer, gst_element_sync_state_with_parent(_)).WillByDefault(Return(TRUE));
 		g_mockGLib = new MockGLib();
 		g_mockGstHandlerControl= new MockGstHandlerControl();

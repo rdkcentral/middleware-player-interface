@@ -135,6 +135,50 @@ static void StreamReplaceVideoSink(gst_media_stream *videoStream, GstElement **s
 	}
 }
 
+/* True if sink is inside the stream's current sinkbin. The generation is captured together with the bin, so a later
+ * publish can reject the result if a teardown ran in between. */
+static bool StreamVideoSinkOwnedByCurrentBin(gst_media_stream *videoStream, GstObject *sink, uint64_t *generation)
+{
+	pthread_mutex_lock(&videoStream->sourceLock);
+	GstElement *bin = videoStream->sinkbin ? GST_ELEMENT(gst_object_ref(videoStream->sinkbin)) : NULL;
+	*generation = videoStream->sourceGeneration;
+	pthread_mutex_unlock(&videoStream->sourceLock);
+	bool owned = (bin != NULL) && gst_object_has_as_ancestor(sink, GST_OBJECT(bin));
+	if (bin)
+	{
+		gst_object_unref(bin);
+	}
+	return owned;
+}
+
+/* Publishes a video sink only if the stream generation still equals the one captured with the ownership check. */
+static bool StreamPublishVideoSinkIfCurrent(gst_media_stream *videoStream, GstElement **slot, GstElement *sink, uint64_t generation)
+{
+	GstObject *fresh = NULL;
+	gst_object_replace(&fresh, GST_OBJECT(sink));
+	pthread_mutex_lock(&videoStream->sourceLock);
+	bool current = (videoStream->sourceGeneration == generation);
+	GstElement *old = NULL;
+	if (current)
+	{
+		old = *slot;
+		*slot = GST_ELEMENT(fresh);
+	}
+	pthread_mutex_unlock(&videoStream->sourceLock);
+	if (current)
+	{
+		if (old)
+		{
+			gst_object_unref(old);
+		}
+	}
+	else if (fresh)
+	{
+		gst_object_unref(fresh);
+	}
+	return current;
+}
+
 /* Publishes newSource as the stream's source only while bin is still the stream's sinkbin. On success the
  * generation it was published under is returned in *generation. On failure newSource is not stored and the
  * caller keeps its reference. */
@@ -1446,14 +1490,19 @@ void InterfacePlayerRDK::RemoveProbe(int type)
  */
 void InterfacePlayerRDK::DestroyPipeline()
 {
-	if (interfacePlayerPriv->gstPrivateContext->pipeline)
+	GstElement *oldPipeline = NULL;
+	{
+		// Detached under mTeardownMutex, the lock TearDownStream uses to retain the pipeline.
+		std::lock_guard<std::mutex> pipelineLock(interfacePlayerPriv->gstPrivateContext->mTeardownMutex);
+		oldPipeline = interfacePlayerPriv->gstPrivateContext->pipeline;
+		interfacePlayerPriv->gstPrivateContext->pipeline = NULL;
+	}
+	if (oldPipeline)
 	{
 		/*"Destroying gstreamer pipeline" should only be logged when there is a pipeline to destroy
 		 and each "Destroying gstreamer pipeline" log entry should have one, prior "Creating gstreamer pipeline" log entry*/
 		MW_LOG_MIL("Interface Destroying gstreamer pipeline");
-		gst_object_unref(interfacePlayerPriv->gstPrivateContext->pipeline);         /* Decreases the reference count on gstPrivateContext->pipeline, in this case it will become zero,
-																the reference to gstPrivateContext->pipeline will be freed in gstreamer */
-		interfacePlayerPriv->gstPrivateContext->pipeline = NULL;
+		gst_object_unref(oldPipeline);         /* Decreases the reference count on the pipeline; a teardown that retained it keeps it alive until it finishes */
 	}
 	if (interfacePlayerPriv->gstPrivateContext->bus)
 	{
@@ -1739,6 +1788,14 @@ void InterfacePlayerRDK::TearDownStream(int type)
 	GstElement *pipeline = NULL;
 	bool ccControl = false;
 	bool needsTeardown = false;
+	{
+		// Retained so the unlocked cleanup below cannot use a pipeline that DestroyPipeline has released.
+		std::lock_guard<std::mutex> pipelineLock(interfacePlayerPriv->gstPrivateContext->mTeardownMutex);
+		if (interfacePlayerPriv->gstPrivateContext->pipeline)
+		{
+			pipeline = GST_ELEMENT(gst_object_ref(interfacePlayerPriv->gstPrivateContext->pipeline));
+		}
+	}
 	pthread_mutex_lock(&stream->sourceLock);
 	// Invalidate any push captured before this point; SendHelper drops it once it sees the new generation.
 	stream->sourceGeneration++;
@@ -1754,7 +1811,6 @@ void InterfacePlayerRDK::TearDownStream(int type)
 		(mediaType == eGST_MEDIATYPE_SUBTITLE && (ccControl || stream->sinkbin || stream->source));
 	if (needsTeardown)
 	{
-		pipeline = interfacePlayerPriv->gstPrivateContext->pipeline;
 		if (pipeline)
 		{
 			interfacePlayerPriv->gstPrivateContext->buffering_in_progress = false;   /* stopping pipeline, don't want to change state if GST_MESSAGE_ASYNC_DONE message comes in */
@@ -1856,51 +1912,10 @@ void InterfacePlayerRDK::TearDownStream(int type)
 		// The CC manager may hold this sink as its control handle; drop it before the sink is released.
 		PlayerCCManager::InvalidateHandleIfExists(interfacePlayerPriv->gstPrivateContext->subtitle_sink);
 		g_clear_object(&interfacePlayerPriv->gstPrivateContext->subtitle_sink);
-		GstElement *ccSinkbin = NULL;
-		GstElement *ccSource = NULL;
-		pthread_mutex_lock(&stream->sourceLock);
-		ccSinkbin = stream->sinkbin;
-		stream->sinkbin = NULL;
-		ccSource = stream->source;
-		stream->source = NULL;
-		pthread_mutex_unlock(&stream->sourceLock);
-		if (ccSinkbin)
-		{
-			MW_LOG_WARN("InterfacePlayerRDK::TearDownStream: CC sinkbin still assigned, tearing down before clearing");
-			if (interfacePlayerPriv->gstPrivateContext->pipeline)
-			{
-				GstStateChangeReturn nullRc = SetStateWithWarnings(GST_ELEMENT(ccSinkbin), GST_STATE_NULL, PI_PLAYER_PROFILE_ACTIVE());
-				if (GST_STATE_CHANGE_FAILURE != nullRc)
-				{
-					GstState current = GST_STATE_VOID_PENDING;
-					GstState pending = GST_STATE_VOID_PENDING;
-					gint retryCnt = GST_ELEMENT_GET_STATE_RETRY_CNT_MAX;
-					do
-					{
-						(void)gst_element_get_state(GST_ELEMENT(ccSinkbin), &current, &pending, 100 * GST_MSECOND);
-					}
-					while ((current != GST_STATE_NULL) && (--retryCnt > 0));
-					if (current != GST_STATE_NULL)
-					{
-						MW_LOG_ERR("InterfacePlayerRDK::TearDownStream: CC sinkbin did not reach NULL (current=%s), forcing", gst_element_state_get_name(current));
-						if (GST_STATE_CHANGE_FAILURE == gst_element_set_state(GST_ELEMENT(ccSinkbin), GST_STATE_NULL))
-						{
-							MW_LOG_ERR("InterfacePlayerRDK::TearDownStream: forced NULL state change failed for CC sinkbin");
-						}
-					}
-				}
-				if (!gst_bin_remove(GST_BIN(interfacePlayerPriv->gstPrivateContext->pipeline), GST_ELEMENT(ccSinkbin)))
-				{
-					MW_LOG_INFO("InterfacePlayerRDK::TearDownStream: Unable to remove CC sinkbin from pipeline");
-				}
-			}
-			g_clear_object(&ccSinkbin);
-		}
-		if (ccSource)
-		{
-			MW_LOG_WARN("InterfacePlayerRDK::TearDownStream: CC source still assigned, clearing");
-			g_clear_object(&ccSource);
-		}
+	}
+	if (pipeline)
+	{
+		gst_object_unref(pipeline);
 	}
 	tearDownCb(false, mediaType);
 	{
@@ -2666,14 +2681,19 @@ static void gst_found_source(GObject * object, GObject * orig, GParamSpec * pspe
 			StreamPublishSourceForBin(stream, object, nullptr, &generation);
 			return;
 		}
+		// The initialization keeps its own reference, so a replacement or teardown that releases the stream's
+		// reference cannot leave it with a dangling pointer.
+		GstElement *initRef = GST_ELEMENT(gst_object_ref(newSource));
 		// A callback that lost the race to a teardown drops its appsrc and does not mark the source configured.
 		if (!StreamPublishSourceForBin(stream, object, newSource, &generation))
 		{
 			MW_LOG_WARN("Dropping source for track[%d]: its sinkbin was detached", mediaType);
 			g_clear_object(&newSource);
+			gst_object_unref(initRef);
 			return;
 		}
-		gstInitializeSource(pInterfacePlayerRDK, G_OBJECT(newSource), mediaType);
+		gstInitializeSource(pInterfacePlayerRDK, G_OBJECT(initRef), mediaType);
+		gst_object_unref(initRef);
 		pInterfacePlayerRDK->mSourceSetupCV.notify_all();
 	}
 }
@@ -3822,6 +3842,7 @@ bool InterfacePlayerRDK::SendHelper(int type, MediaSample&& sample, bool initFra
 	}
 
 	bool segmentEventSent = false;
+	bool pushedThisCall = false;
 	// sourceLock protects pointer/flag access only. It is never held across the source-setup CV wait,
 	// the GStreamer event calls or gst_app_src_push_buffer, since those can block on streaming threads
 	// that TearDownStream also waits on. Instead the generation is captured here, a reference is taken on
@@ -3855,9 +3876,7 @@ bool InterfacePlayerRDK::SendHelper(int type, MediaSample&& sample, bool initFra
 
 	// Hold a reference on the current source for the rest of this call. If the stream was torn down
 	// since the generation was captured there is nothing to inject into, so the sample is rejected.
-	// The video sink is snapshot under the same lock as the source; TearDownStream clears it under that lock too.
 	std::unique_ptr<GstElement, decltype(&gst_object_unref)> sourceRef(nullptr, &gst_object_unref);
-	std::unique_ptr<GstElement, decltype(&gst_object_unref)> videoSinkRef(nullptr, &gst_object_unref);
 	pthread_mutex_lock(&stream->sourceLock);
 	if (stream->sourceGeneration != generation || !stream->source)
 	{
@@ -3986,8 +4005,9 @@ bool InterfacePlayerRDK::SendHelper(int type, MediaSample&& sample, bool initFra
 			pthread_mutex_unlock(&stream->sourceLock);
 			if (stale)
 			{
+				// Nothing was pushed, so no completion bookkeeping applies to this call.
 				gst_buffer_unref(buffer);
-				bPushBuffer = false;
+				return false;
 			}
 		}
 
@@ -4027,14 +4047,12 @@ bool InterfacePlayerRDK::SendHelper(int type, MediaSample&& sample, bool initFra
 				}
 			}
 
-			// PROFILE_BUCKET_FIRST_BUFFER after successful push of first gst buffer
-			if (isFirstBuffer == true && ret == GST_FLOW_OK)
-				firstBufferPushed = true;
-
-			// Update the flags only if this push still belongs to the current source generation. A teardown
-			// during the push means the flags now belong to a replacement stream and must not be changed here.
+			// The generation check and the bookkeeping share one locked section. A push invalidated while in flight
+			// belongs to a torn-down session, so it updates no flags, counters or completion state.
+			bool current = false;
 			pthread_mutex_lock(&stream->sourceLock);
-			if (stream->sourceGeneration == generation)
+			current = (stream->sourceGeneration == generation);
+			if (current)
 			{
 				if (ret == GST_FLOW_OK && stream->bufferUnderrun)
 				{
@@ -4044,8 +4062,20 @@ bool InterfacePlayerRDK::SendHelper(int type, MediaSample&& sample, bool initFra
 				{
 					stream->firstBufferProcessed = true;
 				}
+				if (eGST_MEDIATYPE_VIDEO == mediaType)
+				{
+					interfacePlayerPriv->gstPrivateContext->numberOfVideoBuffersSent++;
+				}
 			}
 			pthread_mutex_unlock(&stream->sourceLock);
+			if (!current)
+			{
+				return false;
+			}
+			// PROFILE_BUCKET_FIRST_BUFFER after successful push of first gst buffer
+			if (isFirstBuffer == true && ret == GST_FLOW_OK)
+				firstBufferPushed = true;
+			pushedThisCall = true;
 		}
 	}
 	discontinuity = isFirstBuffer || discontinuity;
@@ -4057,7 +4087,8 @@ bool InterfacePlayerRDK::SendHelper(int type, MediaSample&& sample, bool initFra
 		}
 		resetTrickUTC = interfacePlayerPriv->socInterface->ResetTrickUTC();
 	}
-	if (eGST_MEDIATYPE_VIDEO == mediaType)
+	// A pushed buffer's counter was already updated under sourceLock above; only calls that did not push count here.
+	if (eGST_MEDIATYPE_VIDEO == mediaType && !pushedThisCall)
 	{
 		interfacePlayerPriv->gstPrivateContext->numberOfVideoBuffersSent++;
 	}
@@ -5851,7 +5882,11 @@ static GstBusSyncReply bus_sync_handler(GstBus * bus, GstMessage * msg, Interfac
 			 */
 			if (new_state == GST_STATE_PAUSED && old_state == GST_STATE_READY)
 			{
-				if (GstPlayer_isVideoSink(GST_OBJECT_NAME(msg->src), pInterfacePlayerRDK))
+				uint64_t sinkGeneration = 0;
+				gst_media_stream *videoStream = &privatePlayer->gstPrivateContext->stream[eGST_MEDIATYPE_VIDEO];
+				if (GstPlayer_isVideoSink(GST_OBJECT_NAME(msg->src), pInterfacePlayerRDK) &&
+					StreamVideoSinkOwnedByCurrentBin(videoStream, msg->src, &sinkGeneration) &&
+					StreamPublishVideoSinkIfCurrent(videoStream, &privatePlayer->gstPrivateContext->video_sink, GST_ELEMENT(msg->src), sinkGeneration))
 				{ // video scaling patch
 					/*
 					 brcmvideosink doesn't sets the rectangle property correct by default
@@ -5859,7 +5894,6 @@ static GstBusSyncReply bus_sync_handler(GstBus * bus, GstMessage * msg, Interfac
 					 g_object_get(pInterfacePlayerRDK->privateContext->pipeline, "video-sink", &videoSink, NULL); - reports NULL
 					 note: alternate "window-set" works as well
 					 */
-					StreamReplaceVideoSink(&privatePlayer->gstPrivateContext->stream[eGST_MEDIATYPE_VIDEO], &privatePlayer->gstPrivateContext->video_sink, GST_ELEMENT(msg->src));
 					privatePlayer->socInterface->DiscoverVideoSinkProperties(
 						privatePlayer->gstPrivateContext->video_sink);
 

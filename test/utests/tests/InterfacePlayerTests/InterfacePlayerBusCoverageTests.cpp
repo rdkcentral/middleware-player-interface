@@ -169,6 +169,8 @@ protected:
 	void SetUp() override
 	{
 		g_mockGStreamer = new NiceMock<MockGStreamer>();
+		ON_CALL(*g_mockGStreamer, gst_object_ref(_)).WillByDefault(::testing::Invoke([](gpointer p) { return p; }));  // real ref returns its argument
+		ON_CALL(*g_mockGStreamer, gst_object_has_as_ancestor(_, _)).WillByDefault(Return(TRUE));  // video sink is owned by the bound sinkbin
 		g_mockGLib = new NiceMock<MockGLib>();
 		g_mockPlayerScheduler = new NiceMock<MockPlayerScheduler>();
 		// Handler gate: the fake GstHandlerControl reports disabled without a mock, which makes bus/signal handlers return early.
@@ -303,6 +305,8 @@ protected:
 // ---------------------------------------------------------------------------
 // bus_message (async bus watch)
 // ---------------------------------------------------------------------------
+
+#define BindVideoSinkToSinkbin() do { mPlayerContext->stream[eGST_MEDIATYPE_VIDEO].sinkbin = &g_busTestSinkbin; mVideoSink.object.parent = GST_OBJECT(&g_busTestSinkbin); } while (0)
 
 TEST_F(InterfacePlayerBusCoverageTests, BusMessage_StateChangeFromPipeline_ReportsStateChangeEvent)
 {
@@ -554,6 +558,8 @@ TEST_F(InterfacePlayerBusCoverageTests, BusMessage_UnsupportedMessageType_Return
 	EXPECT_EQ(mBusWatch(&mBus, &msg, mInterfaceGstPlayer), TRUE);
 }
 
+// Parents the fixture video sink under a sinkbin the video stream owns, as in a real pipeline.
+static GstElement g_busTestSinkbin = {.object = {.name = (gchar *)"sinkbin"}};
 // ---------------------------------------------------------------------------
 // bus_sync_handler (synchronous bus handler)
 // ---------------------------------------------------------------------------
@@ -579,6 +585,7 @@ TEST_F(InterfacePlayerBusCoverageTests, SyncHandler_StateChangeWithGstLogging_Co
 TEST_F(InterfacePlayerBusCoverageTests, SyncHandler_VideoSinkPausedFromReadyRialto_DiscoversSinkAndSetsRectangle)
 {
 	CreatePipelineForBus();
+	BindVideoSinkToSinkbin();
 	mPlayerContext->usingRialtoSink = true;
 	mInterfaceGstPlayer->m_gstConfigParam->enableRectPropertyCfg = true;
 
@@ -586,9 +593,23 @@ TEST_F(InterfacePlayerBusCoverageTests, SyncHandler_VideoSinkPausedFromReadyRial
 	EXPECT_EQ(mSoc->discoverSinkCalls, 1);
 }
 
+TEST_F(InterfacePlayerBusCoverageTests, SyncHandler_VideoSinkNotOwnedByCurrentBin_NotPublished)
+{
+	// A READY->PAUSED message from a sink that is no longer inside the stream's current sinkbin (for example one
+	// delivered after a teardown) must not repopulate video_sink.
+	CreatePipelineForBus();
+	BindVideoSinkToSinkbin();
+	ON_CALL(*g_mockGStreamer, gst_object_has_as_ancestor(_, _)).WillByDefault(Return(FALSE));
+
+	EXPECT_EQ(SendSyncStateChange(&mVideoSink, GST_STATE_READY, GST_STATE_PAUSED), GST_BUS_PASS);
+	EXPECT_EQ(mSoc->discoverSinkCalls, 0);
+	EXPECT_EQ(mPlayerContext->video_sink, nullptr);
+}
+
 TEST_F(InterfacePlayerBusCoverageTests, SyncHandler_VideoSinkPausedFromReadyWesteros_DiscoversSinkAndSetsZoom)
 {
 	CreatePipelineForBus();
+	BindVideoSinkToSinkbin();
 	mPlayerContext->usingRialtoSink = false;
 	mPlayerContext->using_westerossink = true;
 	mInterfaceGstPlayer->m_gstConfigParam->enableRectPropertyCfg = false;
@@ -600,6 +621,7 @@ TEST_F(InterfacePlayerBusCoverageTests, SyncHandler_VideoSinkPausedFromReadyWest
 TEST_F(InterfacePlayerBusCoverageTests, SyncHandler_VideoSinkPausedFromReadyDefault_DiscoversSinkAndSetsRectangle)
 {
 	CreatePipelineForBus();
+	BindVideoSinkToSinkbin();
 	mPlayerContext->usingRialtoSink = false;
 	mPlayerContext->using_westerossink = false;
 	mInterfaceGstPlayer->m_gstConfigParam->enableRectPropertyCfg = false;

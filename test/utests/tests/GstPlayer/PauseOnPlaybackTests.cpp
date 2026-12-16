@@ -47,6 +47,8 @@ protected:
 	void SetUp() override
 	{
 		g_mockGStreamer = new NiceMock<MockGStreamer>();//new MockGStreamer();
+		ON_CALL(*g_mockGStreamer, gst_object_ref(_)).WillByDefault(::testing::Invoke([](gpointer p) { return p; }));  // real ref returns its argument
+		ON_CALL(*g_mockGStreamer, gst_object_has_as_ancestor(_, _)).WillByDefault(Return(TRUE));  // video sink is owned by the bound sinkbin
 		ON_CALL(*g_mockGStreamer, gst_element_sync_state_with_parent(_)).WillByDefault(Return(TRUE));
 		g_mockGLib = new NiceMock<MockGLib>();
 		g_mockGstHandlerControl = new MockGstHandlerControl();
@@ -189,6 +191,9 @@ TEST_F(PauseOnPlaybackTests, bus_messsage_FrameStepPropertyAvailable)
 	// this feature not implemented across all devices
 	GstElement gst_element_pipeline = {.object = {.name = (gchar *)"Pipeline"}};
 	GstElement gst_element_video_sink = {.object = {.name = (gchar *)"brcmvideosink0"}};
+	static GstElement pauseTestSinkbin = {.object = {.name = (gchar *)"sinkbin"}};
+	mInterfaceGstPlayer->GetPrivatePlayer()->gstPrivateContext->stream[eGST_MEDIATYPE_VIDEO].sinkbin = &pauseTestSinkbin;
+	gst_element_video_sink.object.parent = GST_OBJECT(&pauseTestSinkbin);
 	GstElement gst_element_bin = {.object = {.name = (gchar *)"bin"}};
 	GstBus bus = {};
 	GstPipeline *pipeline = GST_PIPELINE(&gst_element_pipeline);
@@ -287,6 +292,9 @@ TEST_F(PauseOnPlaybackTests, bus_message_FrameStepPropertyNotAvailable)
 {
 	GstElement gst_element_pipeline = {.object = {.name = (gchar *)"Pipeline"}};
 	GstElement gst_element_video_sink = {.object = {.name = (gchar *)"brcmvideosink0"}};
+	static GstElement pauseTestSinkbin = {.object = {.name = (gchar *)"sinkbin"}};
+	mInterfaceGstPlayer->GetPrivatePlayer()->gstPrivateContext->stream[eGST_MEDIATYPE_VIDEO].sinkbin = &pauseTestSinkbin;
+	gst_element_video_sink.object.parent = GST_OBJECT(&pauseTestSinkbin);
 	GstElement gst_element_bin = {.object = {.name = (gchar *)"bin"}};
 	GstBus bus = {};
 	GstPipeline *pipeline = GST_PIPELINE(&gst_element_pipeline);

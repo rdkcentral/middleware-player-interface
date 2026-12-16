@@ -101,6 +101,7 @@ public:
 	MOCK_METHOD(GstPad *, gst_ghost_pad_new, (const gchar *name, GstPad *target));
 	MOCK_METHOD(gboolean, gst_element_link_many, (GstElement *element_1, GstElement *element_2));
 	MOCK_METHOD(gpointer, gst_object_ref, (gpointer object));
+	MOCK_METHOD(gboolean, gst_object_has_as_ancestor, (GstObject *object, GstObject *ancestor));
 	/*
 gst_app_sink_get_type
 gst_app_sink_pull_sample

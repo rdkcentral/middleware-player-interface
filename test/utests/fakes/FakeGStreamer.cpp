@@ -323,6 +323,17 @@ GstQuery *gst_query_new_position(GstFormat format)
 	return return_ptr;
 }
 
+gboolean gst_object_has_as_ancestor(GstObject *object, GstObject *ancestor)
+{
+	TRACE_FUNC();
+	// Test objects are bare structs without a GType class, so the real type-checked lookup cannot run on them.
+	if (g_mockGStreamer != nullptr)
+	{
+		return g_mockGStreamer->gst_object_has_as_ancestor(object, ancestor);
+	}
+	return TRUE;
+}
+
 gpointer gst_object_ref(gpointer object)
 {
 	TRACE_FUNC();
