@@ -18,6 +18,8 @@
 * limitations under the License.
 */
 #include <gtest/gtest.h>
+#include <chrono>
+#include <thread>
 #include "GstHandlerControl.h"
 
 class FunctionalTests : public ::testing::Test {
@@ -75,6 +77,21 @@ TEST_F(FunctionalTests, waitForDoneSingle)
 	}
 
 	ASSERT_TRUE(mControl->waitForDone(0, "test"));
+}
+
+TEST_F(FunctionalTests, waitForDoneWaitsForActiveHandler)
+{
+	auto helper = mControl->getScopeHelper();
+	const auto start = std::chrono::steady_clock::now();
+	std::thread releaseHandler([helper = std::move(helper)]() mutable
+	{
+		std::this_thread::sleep_for(std::chrono::milliseconds(25));
+	});
+
+	EXPECT_TRUE(mControl->waitForDone(500, "test"));
+	releaseHandler.join();
+
+	EXPECT_GE(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(20));
 }
 
 TEST_F(FunctionalTests, waitForDoneMultiple)
