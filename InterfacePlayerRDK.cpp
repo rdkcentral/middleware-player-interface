@@ -182,6 +182,17 @@ static bool StreamPublishVideoSinkIfCurrent(gst_media_stream *videoStream, GstEl
 /* Publishes newSource as the stream's source only while bin is still the stream's sinkbin. On success the
  * generation it was published under is returned in *generation. On failure newSource is not stored and the
  * caller keeps its reference. */
+/* Marks the source configured only if the stream has not been torn down since generation was captured. */
+static void StreamSetSourceConfiguredIfGeneration(gst_media_stream *stream, uint64_t generation)
+{
+	pthread_mutex_lock(&stream->sourceLock);
+	if (stream->sourceGeneration == generation)
+	{
+		stream->sourceConfigured = true;
+	}
+	pthread_mutex_unlock(&stream->sourceLock);
+}
+
 static bool StreamPublishSourceForBin(gst_media_stream *stream, GObject *bin, GstElement *newSource, uint64_t *generation)
 {
 	pthread_mutex_lock(&stream->sourceLock);
@@ -2429,7 +2440,7 @@ static void gst_enough_data(GstElement *source, void *_this)
 		MW_LOG_ERR( "enough-data: null InterfacePlayerRDK instance, source=%p", (void*)source);
 	}
 }
-void InterfacePlayerRDK::InitializeSourceForPlayer(void *PlayerInstance, void * source, int type)
+void InterfacePlayerRDK::InitializeSourceForPlayer(void *PlayerInstance, void * source, int type, bool markConfigured)
 {
 	InterfacePlayerRDK* _this = (InterfacePlayerRDK*)PlayerInstance;
 	InterfacePlayerPriv* privatePlayer = _this->GetPrivatePlayer();
@@ -2501,7 +2512,12 @@ void InterfacePlayerRDK::InitializeSourceForPlayer(void *PlayerInstance, void * 
 		MW_LOG_WARN("Caps could not be established for source[type:%d], enabling typefind", mediaType);
 		g_object_set(source, "typefind", TRUE, NULL);
 	}
-	StreamSetSourceConfigured(stream, true);
+	// Readiness is published here only when the caller asks for it. The source-setup callback passes false and
+	// publishes readiness through StreamSetSourceConfiguredIfGeneration, so a stale callback cannot mark a replacement ready.
+	if (markConfigured)
+	{
+		StreamSetSourceConfigured(stream, true);
+	}
 }
 
 static GstPadProbeReturn InterfacePlayerRDK_DemuxPadProbeCallback(GstPad * pad, GstPadProbeInfo * info, void* _this)
@@ -2624,7 +2640,7 @@ static void element_setup_cb(void *playbin, void *element, void *instance)
  * @param[in] source pointer to appsrc instance to be initialized
  * @param[in] mediaType stream type
  */
-static void gstInitializeSource(void *_this, GObject *source, int iMediaType = eGST_MEDIATYPE_VIDEO)
+static void gstInitializeSource(void *_this, GObject *source, int iMediaType = eGST_MEDIATYPE_VIDEO, bool markConfigured = true)
 {
 
 	InterfacePlayerRDK* pInterfacePlayerRDK = (InterfacePlayerRDK*)_this;
@@ -2633,7 +2649,7 @@ static void gstInitializeSource(void *_this, GObject *source, int iMediaType = e
 
 	gst_media_stream *stream = &privatePlayer->gstPrivateContext->stream[mediaType];
 
-	pInterfacePlayerRDK->InitializeSourceForPlayer(pInterfacePlayerRDK,source, (int)mediaType);
+	pInterfacePlayerRDK->InitializeSourceForPlayer(pInterfacePlayerRDK,source, (int)mediaType, markConfigured);
 }
 /**
  * @brief Callback when source is added by playbin
@@ -2692,7 +2708,8 @@ static void gst_found_source(GObject * object, GObject * orig, GParamSpec * pspe
 			gst_object_unref(initRef);
 			return;
 		}
-		gstInitializeSource(pInterfacePlayerRDK, G_OBJECT(initRef), mediaType);
+		gstInitializeSource(pInterfacePlayerRDK, G_OBJECT(initRef), mediaType, false);
+		StreamSetSourceConfiguredIfGeneration(stream, generation);
 		gst_object_unref(initRef);
 		pInterfacePlayerRDK->mSourceSetupCV.notify_all();
 	}

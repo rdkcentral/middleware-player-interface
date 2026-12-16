@@ -544,7 +544,7 @@ class InterfacePlayerRDK
         	 * @param[in] source The source to initialize.
         	 * @param[in] eMEDIATYPE_VIDEO The media type for video.
         	 */
-        	void InitializeSourceForPlayer(void *PlayerInstance, void *source, int mediaType);
+        	void InitializeSourceForPlayer(void *PlayerInstance, void *source, int mediaType, bool markConfigured = true);
         	/**
         	 * @brief Setup a Closed Caption control stream.
         	 */
