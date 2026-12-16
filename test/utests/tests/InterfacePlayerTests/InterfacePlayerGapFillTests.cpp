@@ -121,6 +121,7 @@ protected:
 	void SetUp() override
 	{
 		g_mockGStreamer = new NiceMock<MockGStreamer>();
+		ON_CALL(*g_mockGStreamer, gst_object_ref(_)).WillByDefault(::testing::ReturnArg<0>());
 		g_mockGLib = new NiceMock<MockGLib>();
 		g_mockGstHandlerControl = new NiceMock<MockGstHandlerControl>();
 		ON_CALL(*g_mockGstHandlerControl, isEnabled()).WillByDefault(Return(true));
@@ -1202,6 +1203,8 @@ TEST_F(InterfacePlayerGapFillTests, SetupCCControlStream_FactoryMakeFailsLeavesN
 TEST_F(InterfacePlayerGapFillTests, SetupCCControlStream_SucceedsAndAssignsElements)
 {
 	GstElement appsrc{}, textsink{}, subtitlebin{};
+	mPlayerContext->usingClosedCaptionsControl = true;
+	EXPECT_EQ(mPlayerContext->stream[eGST_MEDIATYPE_SUBTITLE].format, GST_FORMAT_INVALID);
 	EXPECT_CALL(*g_mockGStreamer, gst_element_factory_make(_, _)).WillRepeatedly(Return(&appsrc));
 	EXPECT_CALL(*g_mockGStreamer, gst_bin_new(_)).WillRepeatedly(Return(&subtitlebin));
 	EXPECT_CALL(*g_mockGStreamer, gst_element_link(_, _)).WillRepeatedly(Return(TRUE));
@@ -1209,6 +1212,8 @@ TEST_F(InterfacePlayerGapFillTests, SetupCCControlStream_SucceedsAndAssignsEleme
 	mInterfaceGstPlayer->SetupClosedCaptionControlStream();
 	EXPECT_NE(mPlayerContext->stream[eGST_MEDIATYPE_SUBTITLE].sinkbin, nullptr);
 	EXPECT_NE(mPlayerContext->subtitle_sink, nullptr);
+	EXPECT_TRUE(mInterfaceGstPlayer->IsStreamReady(eGST_MEDIATYPE_SUBTITLE));
+	EXPECT_TRUE(mInterfaceGstPlayer->PipelineConfiguredForMedia(eGST_MEDIATYPE_SUBTITLE));
 	// restore to avoid g_clear_object on stack objects
 	mPlayerContext->stream[eGST_MEDIATYPE_SUBTITLE].sinkbin = nullptr;
 	mPlayerContext->stream[eGST_MEDIATYPE_SUBTITLE].source = nullptr;

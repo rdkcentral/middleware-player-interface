@@ -30,6 +30,7 @@
 
 using ::testing::NiceMock;
 using ::testing::Return;
+using ::testing::ReturnArg;
 using ::testing::StrEq;
 using ::testing::_;
 using ::testing::DoAll;
@@ -48,6 +49,7 @@ protected:
 	{
 		g_mockGStreamer = new NiceMock<MockGStreamer>();//new MockGStreamer();
 		ON_CALL(*g_mockGStreamer, gst_element_sync_state_with_parent(_)).WillByDefault(Return(TRUE));
+		ON_CALL(*g_mockGStreamer, gst_object_ref(_)).WillByDefault(ReturnArg<0>());
 		g_mockGLib = new NiceMock<MockGLib>();
 		g_mockGstHandlerControl = new MockGstHandlerControl();
 		g_mockPlayerScheduler = new MockPlayerScheduler();
@@ -190,6 +192,7 @@ TEST_F(PauseOnPlaybackTests, bus_messsage_FrameStepPropertyAvailable)
 	GstElement gst_element_pipeline = {.object = {.name = (gchar *)"Pipeline"}};
 	GstElement gst_element_video_sink = {.object = {.name = (gchar *)"brcmvideosink0"}};
 	GstElement gst_element_bin = {.object = {.name = (gchar *)"bin"}};
+	gst_element_video_sink.object.parent = GST_OBJECT(&gst_element_bin);
 	GstBus bus = {};
 	GstPipeline *pipeline = GST_PIPELINE(&gst_element_pipeline);
 	GstBusFunc bus_message_func = nullptr;
@@ -246,13 +249,9 @@ TEST_F(PauseOnPlaybackTests, bus_messsage_FrameStepPropertyAvailable)
 			SetArgPointee<1>(GST_STATE_READY),
 			SetArgPointee<2>(GST_STATE_PAUSED)));
 
-	EXPECT_CALL(*g_mockGStreamer, gst_object_replace(NotNull(),NotNull()))
-		.WillOnce(DoAll(
-            SetArgPointee<0>(GST_OBJECT(&gst_element_video_sink)),
-            Return(1)));
-
 	// Call the bus_sync_handler function
 	bus_sync_func(&bus, &sync_message, mInterfaceGstPlayer);
+	ASSERT_EQ(mInterfaceGstPlayer->GetPrivatePlayer()->gstPrivateContext->video_sink, &gst_element_video_sink);
 
 	GstMessage pipeline_message = {.type = GST_MESSAGE_STATE_CHANGED, .src = GST_OBJECT(&gst_element_pipeline) };
 
@@ -288,6 +287,7 @@ TEST_F(PauseOnPlaybackTests, bus_message_FrameStepPropertyNotAvailable)
 	GstElement gst_element_pipeline = {.object = {.name = (gchar *)"Pipeline"}};
 	GstElement gst_element_video_sink = {.object = {.name = (gchar *)"brcmvideosink0"}};
 	GstElement gst_element_bin = {.object = {.name = (gchar *)"bin"}};
+	gst_element_video_sink.object.parent = GST_OBJECT(&gst_element_bin);
 	GstBus bus = {};
 	GstPipeline *pipeline = GST_PIPELINE(&gst_element_pipeline);
 
@@ -346,13 +346,9 @@ TEST_F(PauseOnPlaybackTests, bus_message_FrameStepPropertyNotAvailable)
 			SetArgPointee<1>(GST_STATE_READY),
 			SetArgPointee<2>(GST_STATE_PAUSED)));
 
-	EXPECT_CALL(*g_mockGStreamer, gst_object_replace(NotNull(),NotNull()))
-		.WillOnce(DoAll(
-            SetArgPointee<0>(GST_OBJECT(&gst_element_video_sink)),
-            Return(1)));
-
 	// Call the bus_sync_handler function
 	bus_sync_func(&bus, &sync_message, mInterfaceGstPlayer);
+	ASSERT_EQ(mInterfaceGstPlayer->GetPrivatePlayer()->gstPrivateContext->video_sink, &gst_element_video_sink);
 
 	GstMessage pipeline_message = {.type = GST_MESSAGE_STATE_CHANGED, .src = GST_OBJECT(&gst_element_pipeline) };
 
