@@ -76,6 +76,7 @@ class GapFillSocInterface : public SocInterface
 public:
 	long long videoPtsToReturn = 0;
 	bool getVideoPtsCalled = false;
+	std::function<void(const std::vector<GstElement*>&)> playbackRateCallback;
 
 	void SetAudioProperty(const char * &volume, const char * &mute, bool& isSinkBinVolume) override
 	{
@@ -85,6 +86,10 @@ public:
 	}
 	bool SetPlaybackRate(const std::vector<GstElement*>& sources, GstElement *pipeline, double rate, GstElement *video_dec, GstElement *audio_dec) override
 	{
+		if (playbackRateCallback)
+		{
+			playbackRateCallback(sources);
+		}
 		return true;
 	}
 	bool SetRateCorrection() override { return false; }
@@ -1084,6 +1089,43 @@ TEST_F(InterfacePlayerGapFillTests, SetPlayBackRate_OnlyVideoSource)
 	mPlayerContext->stream[eGST_MEDIATYPE_VIDEO].source = nullptr;
 }
 
+TEST_F(InterfacePlayerGapFillTests, SetPlayBackRate_RetainsSourcesDuringRemoval)
+{
+	GstElement vsrc{}, asrc{}, ssrc{};
+	mPlayerContext->stream[eGST_MEDIATYPE_VIDEO].source = &vsrc;
+	mPlayerContext->stream[eGST_MEDIATYPE_VIDEO].format = GST_FORMAT_VIDEO_ES_H264;
+	mPlayerContext->stream[eGST_MEDIATYPE_AUDIO].source = &asrc;
+	mPlayerContext->stream[eGST_MEDIATYPE_AUDIO].format = GST_FORMAT_AUDIO_ES_AAC_RAW;
+	mPlayerContext->stream[eGST_MEDIATYPE_SUBTITLE].source = &ssrc;
+	int videoReferences = 1;
+	int audioReferences = 1;
+	EXPECT_CALL(*g_mockGStreamer, gst_object_ref(&vsrc))
+		.WillRepeatedly([&](gpointer source) { ++videoReferences; return source; });
+	EXPECT_CALL(*g_mockGStreamer, gst_object_ref(&asrc))
+		.WillRepeatedly([&](gpointer source) { ++audioReferences; return source; });
+	EXPECT_CALL(*g_mockGStreamer, gst_object_ref(&ssrc)).Times(0);
+	EXPECT_CALL(*g_mockGStreamer, gst_object_unref(&vsrc))
+		.WillRepeatedly([&](gpointer) { --videoReferences; });
+	EXPECT_CALL(*g_mockGStreamer, gst_object_unref(&asrc))
+		.WillRepeatedly([&](gpointer) { --audioReferences; });
+	auto soc = std::make_shared<GapFillSocInterface>();
+	soc->playbackRateCallback = [&](const std::vector<GstElement*>& sources) {
+		ASSERT_EQ(sources.size(), 2);
+		EXPECT_EQ(sources[0], &vsrc);
+		EXPECT_EQ(sources[1], &asrc);
+		mInterfaceGstPlayer->TearDownStream(eGST_MEDIATYPE_VIDEO);
+		mInterfaceGstPlayer->TearDownStream(eGST_MEDIATYPE_AUDIO);
+		EXPECT_EQ(videoReferences, 1);
+		EXPECT_EQ(audioReferences, 1);
+	};
+	mInterfacePrivatePlayer->socInterface = soc;
+
+	EXPECT_TRUE(mInterfaceGstPlayer->SetPlayBackRate(2.0));
+	EXPECT_EQ(videoReferences, 0);
+	EXPECT_EQ(audioReferences, 0);
+	mPlayerContext->stream[eGST_MEDIATYPE_SUBTITLE].source = nullptr;
+}
+
 /* ------------------------------------------------------------------------- */
 /* SetAudioVolume / SetVolumeOrMuteUnMute                                    */
 /* ------------------------------------------------------------------------- */
@@ -1206,9 +1248,15 @@ TEST_F(InterfacePlayerGapFillTests, SetupCCControlStream_SucceedsAndAssignsEleme
 	EXPECT_CALL(*g_mockGStreamer, gst_bin_new(_)).WillRepeatedly(Return(&subtitlebin));
 	EXPECT_CALL(*g_mockGStreamer, gst_element_link(_, _)).WillRepeatedly(Return(TRUE));
 	EXPECT_CALL(*g_mockGStreamer, gst_bin_add(_, _)).WillRepeatedly(Return(TRUE));
+	EXPECT_CALL(*g_mockGStreamer, gst_element_sync_state_with_parent(&subtitlebin))
+		.WillOnce([&](GstElement*) {
+			EXPECT_FALSE(mInterfaceGstPlayer->IsSourceConfigured(eGST_MEDIATYPE_SUBTITLE));
+			return TRUE;
+		});
 	mInterfaceGstPlayer->SetupClosedCaptionControlStream();
 	EXPECT_NE(mPlayerContext->stream[eGST_MEDIATYPE_SUBTITLE].sinkbin, nullptr);
 	EXPECT_NE(mPlayerContext->subtitle_sink, nullptr);
+	EXPECT_TRUE(mInterfaceGstPlayer->IsSourceConfigured(eGST_MEDIATYPE_SUBTITLE));
 	// restore to avoid g_clear_object on stack objects
 	mPlayerContext->stream[eGST_MEDIATYPE_SUBTITLE].sinkbin = nullptr;
 	mPlayerContext->stream[eGST_MEDIATYPE_SUBTITLE].source = nullptr;
@@ -1223,6 +1271,7 @@ TEST_F(InterfacePlayerGapFillTests, SetupCCControlStream_LinkFailsLeavesNull)
 	EXPECT_CALL(*g_mockGStreamer, gst_element_link(_, _)).WillOnce(Return(FALSE));
 	mInterfaceGstPlayer->SetupClosedCaptionControlStream();
 	EXPECT_EQ(mPlayerContext->stream[eGST_MEDIATYPE_SUBTITLE].sinkbin, nullptr);
+	EXPECT_FALSE(mInterfaceGstPlayer->IsSourceConfigured(eGST_MEDIATYPE_SUBTITLE));
 }
 
 TEST_F(InterfacePlayerGapFillTests, SetupCCControlStream_BinAddFailsLeavesNull)
@@ -1234,6 +1283,24 @@ TEST_F(InterfacePlayerGapFillTests, SetupCCControlStream_BinAddFailsLeavesNull)
 	EXPECT_CALL(*g_mockGStreamer, gst_bin_add(_, _)).WillOnce(Return(FALSE));
 	mInterfaceGstPlayer->SetupClosedCaptionControlStream();
 	EXPECT_EQ(mPlayerContext->stream[eGST_MEDIATYPE_SUBTITLE].sinkbin, nullptr);
+	EXPECT_FALSE(mInterfaceGstPlayer->IsSourceConfigured(eGST_MEDIATYPE_SUBTITLE));
+}
+
+TEST_F(InterfacePlayerGapFillTests, SetupCCControlStream_StateSyncFailureDoesNotPublishReadiness)
+{
+	GstElement appsrc{}, subtitlebin{};
+	EXPECT_CALL(*g_mockGStreamer, gst_element_factory_make(_, _)).WillRepeatedly(Return(&appsrc));
+	EXPECT_CALL(*g_mockGStreamer, gst_bin_new(_)).WillOnce(Return(&subtitlebin));
+	EXPECT_CALL(*g_mockGStreamer, gst_element_link(_, _)).WillOnce(Return(TRUE));
+	EXPECT_CALL(*g_mockGStreamer, gst_bin_add(_, _)).WillRepeatedly(Return(TRUE));
+	EXPECT_CALL(*g_mockGStreamer, gst_element_sync_state_with_parent(&subtitlebin))
+		.WillOnce(Return(FALSE));
+
+	mInterfaceGstPlayer->SetupClosedCaptionControlStream();
+	EXPECT_FALSE(mInterfaceGstPlayer->IsSourceConfigured(eGST_MEDIATYPE_SUBTITLE));
+	mPlayerContext->stream[eGST_MEDIATYPE_SUBTITLE].source = nullptr;
+	mPlayerContext->stream[eGST_MEDIATYPE_SUBTITLE].sinkbin = nullptr;
+	mPlayerContext->subtitle_sink = nullptr;
 }
 
 /* ------------------------------------------------------------------------- */
