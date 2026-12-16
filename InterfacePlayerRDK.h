@@ -182,8 +182,11 @@ class InterfacePlayerRDK
 		std::mutex mMutex;
 		mutable std::mutex mDrmSystemMutex;
 		std::map<std::string, int> configMap;
+		/** Lifecycle gate: public APIs touching pipeline/elements hold a scope guard; Stop()/destructor disable it and drain in-flight calls before unref */
+		GstHandlerControl mApiControl;
 
 	public:
+		GstHandlerControl& GetApiControl() { return mApiControl; }
 		Configs *m_gstConfigParam;
 		std::string mDrmSystem;
 		void *mEncrypt;

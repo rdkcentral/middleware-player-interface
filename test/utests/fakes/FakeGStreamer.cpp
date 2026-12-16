@@ -611,6 +611,10 @@ void gst_query_parse_duration(GstQuery *query, GstFormat *format, gint64 *durati
 GstQuery *gst_query_new_segment(GstFormat format)
 {
 	TRACE_FUNC();
+	if(g_mockGStreamer != nullptr)
+	{
+		return g_mockGStreamer->gst_query_new_segment(format);
+	}
 	return NULL;
 }
 

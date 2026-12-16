@@ -57,6 +57,7 @@
 #endif
 #define GST_DELAY_BETWEEN_PTS_CHECK_FOR_EOS_ON_UNDERFLOW 500    /**< A timeout interval in milliseconds to check pts in case of underflow */
 #define GST_MIN_DECODE_ERROR_INTERVAL 10000                     /**< Minimum time interval in milliseconds between two decoder error CB to send anomaly error */
+#define API_DRAIN_TIMEOUT_MS 1000                                /**< max wait for in-flight public APIs to drain on Stop/destruction */
 #define BUFFERING_TIMEOUT_PRIORITY -70                           /**< 0 is DEFAULT priority whereas -100 is the HIGH_PRIORITY */
 
 
@@ -233,6 +234,7 @@ mSourceSetupCV(), callbackMap(), setupStreamCallbackMap(), mDrmSystem(), mEncryp
 trickTeardown(false), mFirstFrameRequired(false), mResumeInjector(false), PipelineSetToReady(false),idleCallbackControl()
 {
 	interfacePlayerPriv = new InterfacePlayerPriv(isRialto);
+	mApiControl.enable();
 	interfacePlayerPriv->gstPrivateContext->timerContext->player = this;
 	MW_LOG_MIL("InterfacePlayerRDK constructed using external library -TAG- 1.0.4");
 	PrintPlayerInterfaceVersion();
@@ -248,6 +250,7 @@ trickTeardown(false), mFirstFrameRequired(false), mResumeInjector(false), Pipeli
 InterfacePlayerRDK::~InterfacePlayerRDK()
 {
 	GstPlayerPriv *gstPrivateContext = interfacePlayerPriv->gstPrivateContext;
+	mApiControl.waitForDone(API_DRAIN_TIMEOUT_MS, "api calls");
 	InvalidatePlayerTimers(*gstPrivateContext->timerContext, true);
 	TimerRemove(gstPrivateContext->periodicProgressCallbackIdleTaskId, "periodicProgressCallbackIdleTaskId");
 	TimerRemove(gstPrivateContext->bufferingTimeoutTimerId, "bufferingTimeoutTimerId");
@@ -475,6 +478,7 @@ void InterfacePlayerRDK::ConfigurePipeline(StreamCodecInfo&& codecInfo,
 		std::lock_guard<std::mutex> bufferingLock(interfacePlayerPriv->gstPrivateContext->bufferingTimeoutMutex);
 		interfacePlayerPriv->gstPrivateContext->bufferingTimeoutControl.enable();
 	}
+	mApiControl.enable();
 	mFirstFrameRequired = FirstFrameFlag;
 	{
 	
@@ -866,6 +870,7 @@ void MonitorAV( InterfacePlayerRDK *pInterfacePlayerRDK )
 	GstState state = GST_STATE_VOID_PENDING;
 	GstState pending = GST_STATE_VOID_PENDING;
 	InterfacePlayerPriv* privatePlayer = pInterfacePlayerRDK->GetPrivatePlayer();
+	HANDLER_CONTROL_HELPER(pInterfacePlayerRDK->GetApiControl(), );
 	GstClockTime timeout = 0;
 	gint64 av_position[2] = {0,0};
 	gint rc = gst_element_get_state(privatePlayer->gstPrivateContext->pipeline, &state, &pending, timeout );
@@ -1747,6 +1752,8 @@ void InterfacePlayerRDK::Stop(bool keepLastFrame)
 {
 	std::lock_guard<std::mutex> lock(mMutex);
 	PI_PLAYER_PROFILE_SCOPE("player_stop");
+	// Reject new API calls and wait (bounded) for in-flight ones before any pipeline element is released
+	mApiControl.waitForDone(API_DRAIN_TIMEOUT_MS, "api calls");
 	interfacePlayerPriv->gstPrivateContext->StopConfigureToFirstFrameProfile();
 	/*  make the execution of this function more deterministic and
 	 *  reduce scope for potential pipeline lockups*/
@@ -1976,6 +1983,7 @@ bool InterfacePlayerRDK::Flush(double position, int rate, bool shouldTearDown, b
 	GstState current;
 	GstState pending;
 
+	HANDLER_CONTROL_HELPER(mApiControl, false);
 	gst_media_stream *stream = &interfacePlayerPriv->gstPrivateContext->stream[eGST_MEDIATYPE_VIDEO];
 	PI_PLAYER_PROFILE_SCOPE("player_flush");
 	interfacePlayerPriv->gstPrivateContext->rate = rate;
@@ -3293,6 +3301,7 @@ GstPlaybackQualityStruct* InterfacePlayerRDK::GetVideoPlaybackQuality(void)
 long long InterfacePlayerRDK::GetPositionMilliseconds(void)
 {
 	long long rc = 0;
+	HANDLER_CONTROL_HELPER(mApiControl, rc);
 	if (interfacePlayerPriv->gstPrivateContext->pipeline == NULL)
 	{
 		MW_LOG_WARN("GetPositionMilliseconds: pipeline is NULL, returning 0");
@@ -3365,6 +3374,7 @@ long long InterfacePlayerRDK::GetPositionMilliseconds(void)
 long InterfacePlayerRDK::GetDurationMilliseconds(void)
 {
 	long rc = 0;
+	HANDLER_CONTROL_HELPER(mApiControl, rc);
 	GstQuery *durationQuery = NULL;
 	if( interfacePlayerPriv->gstPrivateContext->pipeline )
 	{
@@ -4008,6 +4018,7 @@ static GstState validateStateWithMsTimeout( InterfacePlayerRDK *pInterfacePlayer
  */
 bool InterfacePlayerRDK::Pause(bool pause , bool forceStopGstreamerPreBuffering)
 {
+	HANDLER_CONTROL_HELPER(mApiControl, false);
 	bool retValue = true;
 	PI_PLAYER_PROFILE_SCOPE("player_pause");
 	if (interfacePlayerPriv->gstPrivateContext->pipeline != NULL)
@@ -4095,6 +4106,7 @@ bool InterfacePlayerRDK::IsCacheEmpty(int Type)
 {
 	GstMediaType mediaType = (GstMediaType)Type;
 	bool ret = true;
+	HANDLER_CONTROL_HELPER(mApiControl, ret);
 	gst_media_stream *stream = &interfacePlayerPriv->gstPrivateContext->stream[mediaType];
 	if (stream->source)
 	{
@@ -4615,6 +4627,7 @@ bool InterfacePlayerRDK::CreatePipeline(const char *pipelineName, int PipelinePr
 {
 	PI_PLAYER_PROFILE_SCOPE("pipeline_create");
 	bool ret = false;
+	mApiControl.enable();
 	/* Destroy any existing pipeline before creating a new one */
 	if (interfacePlayerPriv->gstPrivateContext->pipeline || interfacePlayerPriv->gstPrivateContext->bus)
 	{
@@ -4673,6 +4686,7 @@ bool InterfacePlayerRDK::CreatePipeline(const char *pipelineName, int PipelinePr
 long long InterfacePlayerRDK::GetVideoPTS(void)
 {
 	long long currentPTS = 0;
+	HANDLER_CONTROL_HELPER(mApiControl, currentPTS);
 	currentPTS = interfacePlayerPriv->socInterface->GetVideoPts(interfacePlayerPriv->gstPrivateContext->video_sink, interfacePlayerPriv->gstPrivateContext->video_dec, interfacePlayerPriv->gstPrivateContext->using_westerossink);
 	if (currentPTS == -1)
 	{
@@ -4696,6 +4710,7 @@ long long InterfacePlayerRDK::GetVideoPTS(void)
 long long InterfacePlayerRDK::GetVideoPosition(void)
 {
 	gint64 position = 0;
+	HANDLER_CONTROL_HELPER(mApiControl, 0);
 	GstElement *pipeline = interfacePlayerPriv->gstPrivateContext->pipeline;
 	GstElement *videoSinkbin = interfacePlayerPriv->gstPrivateContext->stream[eGST_MEDIATYPE_VIDEO].sinkbin;
 
@@ -5835,6 +5850,7 @@ void InterfacePlayerRDK::NotifyEOS()
  */
 void InterfacePlayerRDK::NotifyFragmentCachingComplete()
 {
+	HANDLER_CONTROL_HELPER(mApiControl, );
 	if(interfacePlayerPriv->gstPrivateContext->pendingPlayState)
 	{
 
