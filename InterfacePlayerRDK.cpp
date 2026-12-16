@@ -2425,7 +2425,7 @@ static void gst_enough_data(GstElement *source, void *_this)
 		MW_LOG_ERR( "enough-data: null InterfacePlayerRDK instance, source=%p", (void*)source);
 	}
 }
-void InterfacePlayerRDK::InitializeSourceForPlayer(void *PlayerInstance, void * source, int type)
+void InterfacePlayerRDK::InitializeSourceForPlayer(void *PlayerInstance, void * source, int type, bool markConfigured)
 {
 	InterfacePlayerRDK* _this = (InterfacePlayerRDK*)PlayerInstance;
 	InterfacePlayerPriv* privatePlayer = _this->GetPrivatePlayer();
@@ -2497,7 +2497,12 @@ void InterfacePlayerRDK::InitializeSourceForPlayer(void *PlayerInstance, void * 
 		MW_LOG_WARN("Caps could not be established for source[type:%d], enabling typefind", mediaType);
 		g_object_set(source, "typefind", TRUE, NULL);
 	}
-	StreamSetSourceConfigured(stream, true);
+	// Readiness is published here only when the caller asks for it. The source-setup callback passes false and
+	// publishes readiness through StreamSetSourceConfiguredIfGeneration, so a stale callback cannot mark a replacement ready.
+	if (markConfigured)
+	{
+		StreamSetSourceConfigured(stream, true);
+	}
 }
 
 static GstPadProbeReturn InterfacePlayerRDK_DemuxPadProbeCallback(GstPad * pad, GstPadProbeInfo * info, void* _this)
@@ -2629,11 +2634,7 @@ static void gstInitializeSource(void *_this, GObject *source, int iMediaType = e
 
 	gst_media_stream *stream = &privatePlayer->gstPrivateContext->stream[mediaType];
 
-	pInterfacePlayerRDK->InitializeSourceForPlayer(pInterfacePlayerRDK,source, (int)mediaType);
-	if (markConfigured)
-	{
-		StreamSetSourceConfigured(stream, true);
-	}
+	pInterfacePlayerRDK->InitializeSourceForPlayer(pInterfacePlayerRDK,source, (int)mediaType, markConfigured);
 }
 /**
  * @brief Callback when source is added by playbin
