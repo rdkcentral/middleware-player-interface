@@ -77,6 +77,7 @@ public:
 	MOCK_METHOD(gboolean, gst_buffer_copy_into, (GstBuffer *dest, GstBuffer *src, GstBufferCopyFlags flags, gsize offset, gsize size));
 	MOCK_METHOD(GstFlowReturn, gst_app_src_push_buffer, (GstAppSrc *appsrc, GstBuffer *buffer));
 	MOCK_METHOD(GstBuffer *, gst_buffer_new_wrapped, (gpointer data, gsize size));
+	MOCK_METHOD(GstBuffer *, gst_buffer_new_wrapped_full, (GstMemoryFlags flags, gpointer data, gsize maxsize, gsize offset, gsize size, gpointer user_data, GDestroyNotify notify));
 	MOCK_METHOD(GstEvent *, gst_event_new_protection, (const gchar *system_id, GstBuffer *data, const gchar *origin));
 	MOCK_METHOD(guint64, gst_app_src_get_current_level_bytes, (GstAppSrc *appsrc));
 	MOCK_METHOD(GstStructure *, gst_structure_new, ());
@@ -100,6 +101,7 @@ public:
 	MOCK_METHOD(GstPad *, gst_ghost_pad_new, (const gchar *name, GstPad *target));
 	MOCK_METHOD(gboolean, gst_element_link_many, (GstElement *element_1, GstElement *element_2));
 	MOCK_METHOD(gpointer, gst_object_ref, (gpointer object));
+	MOCK_METHOD(gboolean, gst_object_has_as_ancestor, (GstObject *object, GstObject *ancestor));
 	/*
 gst_app_sink_get_type
 gst_app_sink_pull_sample

@@ -131,6 +131,16 @@ GstBuffer *gst_buffer_new_wrapped(gpointer data, gsize size)
 	return NULL;
 }
 
+GstBuffer *gst_buffer_new_wrapped_full(GstMemoryFlags flags, gpointer data, gsize maxsize, gsize offset, gsize size, gpointer user_data, GDestroyNotify notify)
+{
+	TRACE_FUNC();
+	if (g_mockGStreamer != nullptr)
+	{
+		return g_mockGStreamer->gst_buffer_new_wrapped_full(flags, data, maxsize, offset, size, user_data, notify);
+	}
+	return NULL;
+}
+
 gboolean gst_buffer_map(GstBuffer *buffer, GstMapInfo *info, GstMapFlags flags)
 {
 	TRACE_FUNC();
@@ -311,6 +321,17 @@ GstQuery *gst_query_new_position(GstFormat format)
 		return_ptr = g_mockGStreamer->gst_query_new_position(format);
 	}
 	return return_ptr;
+}
+
+gboolean gst_object_has_as_ancestor(GstObject *object, GstObject *ancestor)
+{
+	TRACE_FUNC();
+	// Test objects are bare structs without a GType class, so the real type-checked lookup cannot run on them.
+	if (g_mockGStreamer != nullptr)
+	{
+		return g_mockGStreamer->gst_object_has_as_ancestor(object, ancestor);
+	}
+	return TRUE;
 }
 
 gpointer gst_object_ref(gpointer object)
