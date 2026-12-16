@@ -118,6 +118,22 @@ static void StreamSetPendingSeek(gst_media_stream *stream, bool value)
 	pthread_mutex_unlock(&stream->sourceLock);
 }
 
+/* Publishes a new video sink reference. The slot is guarded by the video stream's sourceLock, which is the
+ * lock SendHelper and TearDownStream use. newSink is borrowed and gets its own reference. The displaced
+ * reference is released after the lock is dropped. */
+static void StreamReplaceVideoSink(gst_media_stream *videoStream, GstElement **slot, GstElement *newSink)
+{
+	GstElement *ref = newSink ? GST_ELEMENT(gst_object_ref(newSink)) : NULL;
+	pthread_mutex_lock(&videoStream->sourceLock);
+	GstElement *old = *slot;
+	*slot = ref;
+	pthread_mutex_unlock(&videoStream->sourceLock);
+	if (old)
+	{
+		gst_object_unref(old);
+	}
+}
+
 /* Returns the pending-seek flag and clears it in one locked step, but only while the caller's source
  * generation is still current. A stale caller (the stream was torn down and reconfigured after it captured
  * the generation) leaves the replacement stream's flag alone and gets false back. */
@@ -3047,7 +3063,7 @@ int InterfacePlayerRDK::SetupStream(int streamId,  void *playerInstance, std::st
 					MW_LOG_INFO("setting has-drm=false for clear HLS/TS playback");
 					g_object_set(vidsink, "has-drm", FALSE, NULL);
 				}
-				interfacePlayerPriv->gstPrivateContext->video_sink = GST_ELEMENT(gst_object_ref(vidsink));
+				StreamReplaceVideoSink(&interfacePlayerPriv->gstPrivateContext->stream[eGST_MEDIATYPE_VIDEO], &interfacePlayerPriv->gstPrivateContext->video_sink, vidsink);
 
                                 // RDKEMW-18286: Set show-video-window=FALSE at sink creation time.
                                 // This is the EARLIEST possible point. The Rialto delegate will queue
@@ -3107,9 +3123,7 @@ int InterfacePlayerRDK::SetupStream(int streamId,  void *playerInstance, std::st
 				g_object_set (G_OBJECT(appsink), "emit-signals", TRUE, "sync", TRUE, NULL);
 				privatePlayer->SignalConnect(appsink, "new-sample", G_CALLBACK (InterfacePlayerRDK_OnVideoSample), this);
 				g_object_set(stream->sinkbin, "video-sink", appsink, NULL);
-				GstObject **oldobj = (GstObject **)&interfacePlayerPriv->gstPrivateContext->video_sink;
-				GstObject *newobj = (GstObject *)appsink;
-				gst_object_replace( oldobj, newobj );
+				StreamReplaceVideoSink(&interfacePlayerPriv->gstPrivateContext->stream[eGST_MEDIATYPE_VIDEO], &interfacePlayerPriv->gstPrivateContext->video_sink, appsink);
 			}
 		}
 #endif
@@ -3824,10 +3838,6 @@ bool InterfacePlayerRDK::SendHelper(int type, MediaSample&& sample, bool initFra
 		return false;
 	}
 	sourceRef.reset(GST_ELEMENT(gst_object_ref(stream->source)));
-	if (mediaType == eGST_MEDIATYPE_VIDEO && interfacePlayerPriv->gstPrivateContext->video_sink)
-	{
-		videoSinkRef.reset(GST_ELEMENT(gst_object_ref(interfacePlayerPriv->gstPrivateContext->video_sink)));
-	}
 	pthread_mutex_unlock(&stream->sourceLock);
 	GstElement *source = sourceRef.get();
 
@@ -3839,8 +3849,20 @@ bool InterfacePlayerRDK::SendHelper(int type, MediaSample&& sample, bool initFra
 
 		// included to fix av sync / trickmode speed issues
 		// Also add check for trick-play on 1st frame.
-		if( videoSinkRef &&
-			sendNewSegmentEvent == true)
+		// The video sink is held by a reference taken under the video sourceLock, the same lock that
+		// publishes and detaches it, so the video-master query cannot see a freed sink. Taken only when needed.
+		std::unique_ptr<GstElement, decltype(&gst_object_unref)> videoSinkRef(nullptr, &gst_object_unref);
+		if (sendNewSegmentEvent == true)
+		{
+			gst_media_stream *videoStream = &interfacePlayerPriv->gstPrivateContext->stream[eGST_MEDIATYPE_VIDEO];
+			pthread_mutex_lock(&videoStream->sourceLock);
+			if (interfacePlayerPriv->gstPrivateContext->video_sink)
+			{
+				videoSinkRef.reset(GST_ELEMENT(gst_object_ref(interfacePlayerPriv->gstPrivateContext->video_sink)));
+			}
+			pthread_mutex_unlock(&videoStream->sourceLock);
+		}
+		if (videoSinkRef)
 		{
 			interfacePlayerPriv->SendNewSegmentEvent(mediaType, pts, 0, source, videoSinkRef.get());
 			segmentEventSent = true;
@@ -5810,7 +5832,7 @@ static GstBusSyncReply bus_sync_handler(GstBus * bus, GstMessage * msg, Interfac
 					 g_object_get(pInterfacePlayerRDK->privateContext->pipeline, "video-sink", &videoSink, NULL); - reports NULL
 					 note: alternate "window-set" works as well
 					 */
-					gst_object_replace((GstObject **)&privatePlayer->gstPrivateContext->video_sink, msg->src);
+					StreamReplaceVideoSink(&privatePlayer->gstPrivateContext->stream[eGST_MEDIATYPE_VIDEO], &privatePlayer->gstPrivateContext->video_sink, GST_ELEMENT(msg->src));
 					privatePlayer->socInterface->DiscoverVideoSinkProperties(
 						privatePlayer->gstPrivateContext->video_sink);
 

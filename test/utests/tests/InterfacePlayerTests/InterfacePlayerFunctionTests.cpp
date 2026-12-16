@@ -4028,6 +4028,10 @@ TEST_P(ConfigurePipelineShouldReconfigureTest, ConfigurePipeline_ShouldReconfigu
 // RDKEMW-27866: sourceLock must not be held across blocking calls, and a push captured before a
 // teardown must be dropped rather than delivered to the torn-down source.
 
+// Buffer handed back by the mocked gst_buffer_new_wrapped_full. The fake layer has no real allocator,
+// so the push tests use this stand-in; unref through the mocked mini-object path is a no-op.
+static GstBuffer g_sourceLockTestBuffer = {};
+
 static MediaSample MakeSourceLockTestSample()
 {
 	return MediaSample(std::vector<uint8_t>(16, 0x11), 1.0, 1.0, 0.04);
@@ -4042,6 +4046,7 @@ TEST_F(InterfacePlayerTests, SendHelper_PushDeliveredWhenSourceConfigured)
 	stream->source = &appsrc;
 
 	ON_CALL(*g_mockGStreamer, gst_object_ref(_)).WillByDefault(::testing::Invoke([](gpointer p) { return p; }));
+	ON_CALL(*g_mockGStreamer, gst_buffer_new_wrapped_full(_, _, _, _, _, _, _)).WillByDefault(::testing::Return(&g_sourceLockTestBuffer));
 	EXPECT_CALL(*g_mockGStreamer, gst_app_src_push_buffer(_, _))
 		.WillOnce(::testing::Invoke([](GstAppSrc *, GstBuffer *b) { gst_buffer_unref(b); return GST_FLOW_OK; }));
 
@@ -4065,6 +4070,7 @@ TEST_F(InterfacePlayerTests, SendHelper_PostPushFlagsNotAppliedToReplacementStre
 	stream->source = &appsrc;
 
 	ON_CALL(*g_mockGStreamer, gst_object_ref(_)).WillByDefault(::testing::Invoke([](gpointer p) { return p; }));
+	ON_CALL(*g_mockGStreamer, gst_buffer_new_wrapped_full(_, _, _, _, _, _, _)).WillByDefault(::testing::Return(&g_sourceLockTestBuffer));
 
 	// Deterministic stand-in for a teardown that lands during the push and a replacement stream taking over.
 	// The generation bump happens inside the push call, so no timing is involved. The push itself succeeds.
@@ -4124,6 +4130,7 @@ TEST_F(InterfacePlayerTests, TearDownCompletesWhileInjectorBlockedInPush)
 	mPlayerContext->pipeline = nullptr;
 
 	ON_CALL(*g_mockGStreamer, gst_object_ref(_)).WillByDefault(::testing::Invoke([](gpointer p) { return p; }));
+	ON_CALL(*g_mockGStreamer, gst_buffer_new_wrapped_full(_, _, _, _, _, _, _)).WillByDefault(::testing::Return(&g_sourceLockTestBuffer));
 
 	// Models appsrc queue-full: push_buffer blocks until the test releases it.
 	std::promise<void> pushEntered;
@@ -4168,6 +4175,7 @@ TEST_F(InterfacePlayerTests, SendHelper_FlowErrorAfterTeardownDuringPushDoesNotA
 	mPlayerContext->pipeline = nullptr;
 
 	ON_CALL(*g_mockGStreamer, gst_object_ref(_)).WillByDefault(::testing::Invoke([](gpointer p) { return p; }));
+	ON_CALL(*g_mockGStreamer, gst_buffer_new_wrapped_full(_, _, _, _, _, _, _)).WillByDefault(::testing::Return(&g_sourceLockTestBuffer));
 
 	// The stream is torn down while the push is in flight, and the appsrc then reports a flow error.
 	// That is expected for a torn-down source, so SendHelper must return instead of hitting the unexpected-error assert.
