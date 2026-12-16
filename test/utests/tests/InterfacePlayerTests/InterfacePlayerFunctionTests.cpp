@@ -4053,33 +4053,65 @@ TEST_F(InterfacePlayerTests, SendHelper_PushDeliveredWhenSourceConfigured)
 	stream->source = nullptr;
 }
 
-TEST_F(InterfacePlayerTests, SendHelper_PushDroppedWhenTornDownDuringSourceSetupWait)
+TEST_F(InterfacePlayerTests, SendHelper_PostPushFlagsNotAppliedToReplacementStream)
 {
 	GstElement appsrc = {.object = {.name = (gchar *)"appsrc"}};
 	gst_media_stream* stream = &mPlayerContext->stream[eGST_MEDIATYPE_VIDEO];
 	stream->format = GST_FORMAT_VIDEO_ES_H264;
-	stream->sourceConfigured = false;
+	stream->sourceConfigured = true;
+	stream->resetPosition = false;
+	stream->firstBufferProcessed = false;
+	stream->bufferUnderrun = true;
 	stream->source = &appsrc;
 
 	ON_CALL(*g_mockGStreamer, gst_object_ref(_)).WillByDefault(::testing::Invoke([](gpointer p) { return p; }));
-	// The stale sample must never reach the appsrc.
-	EXPECT_CALL(*g_mockGStreamer, gst_app_src_push_buffer(_, _)).Times(0);
 
-	// The injector is waiting for source setup. Teardown bumps the source generation, then a new
-	// setup marks the source configured again, so the injector wakes up holding a stale generation.
-	std::thread reconfigure([&]() {
-		std::this_thread::sleep_for(std::chrono::milliseconds(50));
-		mInterfaceGstPlayer->TearDownStream(eGST_MEDIATYPE_VIDEO);
-		stream->sourceConfigured = true;
-	});
+	// Deterministic stand-in for a teardown that lands during the push and a replacement stream taking over.
+	// The generation bump happens inside the push call, so no timing is involved. The push itself succeeds.
+	EXPECT_CALL(*g_mockGStreamer, gst_app_src_push_buffer(_, _))
+		.WillOnce(::testing::Invoke([&](GstAppSrc *, GstBuffer *b) {
+			pthread_mutex_lock(&stream->sourceLock);
+			stream->sourceGeneration++;
+			pthread_mutex_unlock(&stream->sourceLock);
+			gst_buffer_unref(b);
+			return GST_FLOW_OK;
+		}));
 
 	bool discontinuity = false, notifyFirst = false, sendSegment = false, resetTrick = false, firstPushed = false;
 	bool delivered = mInterfaceGstPlayer->SendHelper(eGST_MEDIATYPE_VIDEO, MakeSourceLockTestSample(), false,
 		discontinuity, notifyFirst, sendSegment, resetTrick, firstPushed);
-	reconfigure.join();
 
-	EXPECT_FALSE(delivered);
-	EXPECT_EQ(stream->source, nullptr);
+	EXPECT_TRUE(delivered);
+	// The stale push must not mark the replacement stream's first buffer processed or clear its underrun flag.
+	EXPECT_FALSE(stream->firstBufferProcessed);
+	EXPECT_TRUE(stream->bufferUnderrun);
+	stream->source = nullptr;
+}
+
+TEST_F(InterfacePlayerTests, SendGstEvents_StaleGenerationKeepsReplacementFlags)
+{
+	GstMediaType mediaType = eGST_MEDIATYPE_VIDEO;
+	GstClockTime pts = 1000;
+	gst_media_stream* stream = &mPlayerContext->stream[mediaType];
+	stream->pendingSeek = true;
+	stream->resetPosition = true;
+	stream->source = &gst_element_pipeline;
+	mPlayerContext->seekPosition = 10;
+	mPlayerConfigParams->enableGstPosQuery = TRUE;
+	mPlayerConfigParams->enablePTSReStamp = TRUE;
+	mPlayerConfigParams->vodTrickModeFPS = 24;
+
+	// Caller captured generation 0, then the stream was torn down and reconfigured, so the current generation is 1.
+	// The events belong to the old source, so the replacement's pending seek and reset flags must be left alone.
+	stream->sourceGeneration = 1;
+	EXPECT_CALL(*g_mockGStreamer, gst_element_seek_simple(_, _, _, _)).Times(0);
+
+	mInterfacePrivatePlayer->SendGstEvents(mediaType, pts, mPlayerConfigParams->enableGstPosQuery,
+		mPlayerConfigParams->enablePTSReStamp, mPlayerConfigParams->vodTrickModeFPS, stream->source, 0);
+
+	EXPECT_TRUE(stream->pendingSeek);
+	EXPECT_TRUE(stream->resetPosition);
+	stream->source = nullptr;
 }
 
 TEST_F(InterfacePlayerTests, TearDownCompletesWhileInjectorBlockedInPush)

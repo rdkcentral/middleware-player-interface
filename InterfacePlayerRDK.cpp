@@ -118,12 +118,18 @@ static void StreamSetPendingSeek(gst_media_stream *stream, bool value)
 	pthread_mutex_unlock(&stream->sourceLock);
 }
 
-/* Returns the pending-seek flag and clears it in one locked step. */
-static bool StreamTakePendingSeek(gst_media_stream *stream)
+/* Returns the pending-seek flag and clears it in one locked step, but only while the caller's source
+ * generation is still current. A stale caller (the stream was torn down and reconfigured after it captured
+ * the generation) leaves the replacement stream's flag alone and gets false back. */
+static bool StreamTakePendingSeekIfCurrent(gst_media_stream *stream, uint64_t generation)
 {
 	pthread_mutex_lock(&stream->sourceLock);
-	bool pending = stream->pendingSeek;
-	stream->pendingSeek = false;
+	bool current = (generation == UINT64_MAX) || (stream->sourceGeneration == generation);
+	bool pending = current && stream->pendingSeek;
+	if (current)
+	{
+		stream->pendingSeek = false;
+	}
 	pthread_mutex_unlock(&stream->sourceLock);
 	return pending;
 }
@@ -1794,7 +1800,13 @@ void InterfacePlayerRDK::TearDownStream(int type)
 	if (mediaType == eGST_MEDIATYPE_VIDEO)
 	{
 		g_clear_object(&interfacePlayerPriv->gstPrivateContext->video_dec);
-		g_clear_object(&interfacePlayerPriv->gstPrivateContext->video_sink);
+		// Detach the sink under the video sourceLock so SendHelper's locked snapshot never sees a freed pointer.
+		GstElement *detachedVideoSink = NULL;
+		pthread_mutex_lock(&stream->sourceLock);
+		detachedVideoSink = interfacePlayerPriv->gstPrivateContext->video_sink;
+		interfacePlayerPriv->gstPrivateContext->video_sink = NULL;
+		pthread_mutex_unlock(&stream->sourceLock);
+		g_clear_object(&detachedVideoSink);
 	}
 	else if (mediaType == eGST_MEDIATYPE_AUDIO)
 	{
@@ -3174,14 +3186,14 @@ int InterfacePlayerRDK::SetupStream(int streamId,  void *playerInstance, std::st
  * @fn SendGstEvents
  * @param[in] mediaType stream type
  */
-void InterfacePlayerPriv::SendGstEvents(int mediaType, GstClockTime pts, int enableGstPosQuery, bool enablePTSReStamp, int vodTrickModeFPS, GstElement *source)
+void InterfacePlayerPriv::SendGstEvents(int mediaType, GstClockTime pts, int enableGstPosQuery, bool enablePTSReStamp, int vodTrickModeFPS, GstElement *source, uint64_t generation)
 {
 	gst_media_stream* stream = &gstPrivateContext->stream[mediaType];
 	GstElement *src = source ? source : StreamPeekSource(stream);
 	gboolean enableOverride = FALSE;
 	GstPad* sourceEleSrcPad = gst_element_get_static_pad(GST_ELEMENT(src), "src");       /* Retrieves the src pad */
 
-	if (StreamTakePendingSeek(stream))
+	if (StreamTakePendingSeekIfCurrent(stream, generation))
 	{
 		if(gstPrivateContext->seekPosition > 0)
 		{
@@ -3250,7 +3262,14 @@ void InterfacePlayerPriv::SendGstEvents(int mediaType, GstClockTime pts, int ena
 		}
 	}
 	gst_object_unref(sourceEleSrcPad);
-	StreamSetResetPosition(stream, false);
+
+	// Clear the reset flag only if the source generation still matches; otherwise it belongs to a replacement stream.
+	pthread_mutex_lock(&stream->sourceLock);
+	if ((generation == UINT64_MAX) || (stream->sourceGeneration == generation))
+	{
+		stream->resetPosition = false;
+	}
+	pthread_mutex_unlock(&stream->sourceLock);
 }
 
 /**
@@ -3795,7 +3814,9 @@ bool InterfacePlayerRDK::SendHelper(int type, MediaSample&& sample, bool initFra
 
 	// Hold a reference on the current source for the rest of this call. If the stream was torn down
 	// since the generation was captured there is nothing to inject into, so the sample is rejected.
+	// The video sink is snapshot under the same lock as the source; TearDownStream clears it under that lock too.
 	std::unique_ptr<GstElement, decltype(&gst_object_unref)> sourceRef(nullptr, &gst_object_unref);
+	std::unique_ptr<GstElement, decltype(&gst_object_unref)> videoSinkRef(nullptr, &gst_object_unref);
 	pthread_mutex_lock(&stream->sourceLock);
 	if (stream->sourceGeneration != generation || !stream->source)
 	{
@@ -3803,6 +3824,10 @@ bool InterfacePlayerRDK::SendHelper(int type, MediaSample&& sample, bool initFra
 		return false;
 	}
 	sourceRef.reset(GST_ELEMENT(gst_object_ref(stream->source)));
+	if (mediaType == eGST_MEDIATYPE_VIDEO && interfacePlayerPriv->gstPrivateContext->video_sink)
+	{
+		videoSinkRef.reset(GST_ELEMENT(gst_object_ref(interfacePlayerPriv->gstPrivateContext->video_sink)));
+	}
 	pthread_mutex_unlock(&stream->sourceLock);
 	GstElement *source = sourceRef.get();
 
@@ -3810,14 +3835,14 @@ bool InterfacePlayerRDK::SendHelper(int type, MediaSample&& sample, bool initFra
 	{
 		//Send Gst Event when first buffer received after new tune, seek or period change
 		int enableGstQuery = m_gstConfigParam->enableGstPosQuery;
-		interfacePlayerPriv->SendGstEvents((int)mediaType, pts, enableGstQuery, m_gstConfigParam->enablePTSReStamp, m_gstConfigParam->vodTrickModeFPS, source);
+		interfacePlayerPriv->SendGstEvents((int)mediaType, pts, enableGstQuery, m_gstConfigParam->enablePTSReStamp, m_gstConfigParam->vodTrickModeFPS, source, generation);
 
 		// included to fix av sync / trickmode speed issues
 		// Also add check for trick-play on 1st frame.
-		if( interfacePlayerPriv->gstPrivateContext->video_sink &&
+		if( videoSinkRef &&
 			sendNewSegmentEvent == true)
 		{
-			interfacePlayerPriv->SendNewSegmentEvent(mediaType, pts, 0, source);
+			interfacePlayerPriv->SendNewSegmentEvent(mediaType, pts, 0, source, videoSinkRef.get());
 			segmentEventSent = true;
 		}
 		MW_LOG_DEBUG("mediaType[%d] SendGstEvents - first buffer received !!! initFragment: %d, pts: %" G_GUINT64_FORMAT, mediaType, initFragment, pts);
@@ -3957,14 +3982,19 @@ bool InterfacePlayerRDK::SendHelper(int type, MediaSample&& sample, bool initFra
 			if (isFirstBuffer == true && ret == GST_FLOW_OK)
 				firstBufferPushed = true;
 
+			// Update the flags only if this push still belongs to the current source generation. A teardown
+			// during the push means the flags now belong to a replacement stream and must not be changed here.
 			pthread_mutex_lock(&stream->sourceLock);
-			if (ret == GST_FLOW_OK && stream->bufferUnderrun)
+			if (stream->sourceGeneration == generation)
 			{
-				stream->bufferUnderrun = false;
-			}
-			if (!stream->firstBufferProcessed && !initFragment)
-			{
-				stream->firstBufferProcessed = true;
+				if (ret == GST_FLOW_OK && stream->bufferUnderrun)
+				{
+					stream->bufferUnderrun = false;
+				}
+				if (!stream->firstBufferProcessed && !initFragment)
+				{
+					stream->firstBufferProcessed = true;
+				}
 			}
 			pthread_mutex_unlock(&stream->sourceLock);
 		}
@@ -4001,7 +4031,7 @@ void InterfacePlayerRDK::ResumeInjector()
 /**
  *  @brief Send new segment event to pipeline
  */
-void InterfacePlayerPriv::SendNewSegmentEvent(int type, GstClockTime startPts ,GstClockTime stopPts, GstElement *source)
+void InterfacePlayerPriv::SendNewSegmentEvent(int type, GstClockTime startPts ,GstClockTime stopPts, GstElement *source, GstElement *videoSink)
 {
 	GstMediaType mediaType = static_cast<GstMediaType>(type);
 	gst_media_stream* stream = &gstPrivateContext->stream[mediaType];
@@ -4025,9 +4055,10 @@ void InterfacePlayerPriv::SendNewSegmentEvent(int type, GstClockTime startPts ,G
 		if( (GstMediaType)mediaType == eGST_MEDIATYPE_VIDEO )
 		{
 			bool isVideoMaster = true;
-			if (socInterface && gstPrivateContext->video_sink)
+			GstElement *sink = videoSink ? videoSink : gstPrivateContext->video_sink;
+			if (socInterface && sink)
 			{
-				isVideoMaster = socInterface->IsVideoMaster(gstPrivateContext->video_sink);
+				isVideoMaster = socInterface->IsVideoMaster(sink);
 			}
 			else
 			{

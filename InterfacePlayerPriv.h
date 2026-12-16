@@ -390,8 +390,10 @@ class InterfacePlayerPriv
 		 * @param[in] mediaType stream type
 		 * @param[in] pts position value of first buffer
 		 * @param[in] source referenced appsrc the events are sent to; NULL falls back to stream->source
+		 * @param[in] generation source generation the caller captured; the pending seek and reset flags are
+		 *            consumed only while it is still current. UINT64_MAX disables the check.
 		 */
-		void SendGstEvents(int mediaType, GstClockTime pts, int enableGstPosQuery, bool enablePTSReStamp, int vodTrickModeFPS, GstElement *source = nullptr);
+		void SendGstEvents(int mediaType, GstClockTime pts, int enableGstPosQuery, bool enablePTSReStamp, int vodTrickModeFPS, GstElement *source = nullptr, uint64_t generation = UINT64_MAX);
 
 		/**
 		 * @brief Sends a new segment event.
@@ -399,8 +401,9 @@ class InterfacePlayerPriv
 		 * @param[in] startPts The start PTS value.
 		 * @param[in] stopPts The stop PTS value.
 		 * @param[in] source referenced appsrc the event is sent to; NULL falls back to stream->source
+		 * @param[in] videoSink referenced video sink used for the video-master check; NULL falls back to gstPrivateContext->video_sink
 		 */
-		void SendNewSegmentEvent(int mediaType, GstClockTime startPts, GstClockTime stopPts, GstElement *source = nullptr);
+		void SendNewSegmentEvent(int mediaType, GstClockTime startPts, GstClockTime stopPts, GstElement *source = nullptr, GstElement *videoSink = nullptr);
 
 		/**
 		 * @fn SendQtDemuxOverrideEvent
