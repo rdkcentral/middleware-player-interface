@@ -64,7 +64,7 @@ public:
 
 	MOCK_METHOD(void, generateLicenseRequest, (const ChallengeInfo& challengeInfo, LicenseRequest& licenseRequest), (const, override));
 
-	MOCK_METHOD(void, transformLicenseResponse, (std::shared_ptr<DrmData> licenseResponse), (const, override));
+	MOCK_METHOD(void, transformLicenseResponse, (const std::shared_ptr<DrmData>& licenseResponse), (const, override));
 
 	MOCK_METHOD(DRMMemorySystem*, getMemorySystem, (), (override));
 
