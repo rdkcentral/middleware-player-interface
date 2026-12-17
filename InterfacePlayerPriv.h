@@ -138,10 +138,11 @@ struct gst_media_stream
 	bool firstBufferProcessed; /**< Indicates if the first buffer is processed in this stream */
 	GstPad *demuxPad;                  /**< Demux src pad >*/
 	gulong demuxProbeId;       /**< Demux pad probe ID >*/
+	bool acceptDemuxPads;      /**< Whether pad-added callbacks may install a demux pad */
 
 	gst_media_stream() : sinkbin(NULL), source(NULL), format(GST_FORMAT_INVALID), codecInfo(),
 	pendingSeek(false), resetPosition(false),
-	bufferUnderrun(false), eosReached(false), sourceConfigured(false), sourceLock(PTHREAD_MUTEX_INITIALIZER), timeScale(1), trackId(-1), firstBufferProcessed(false), demuxPad(NULL), demuxProbeId(0)
+	bufferUnderrun(false), eosReached(false), sourceConfigured(false), sourceLock(PTHREAD_MUTEX_INITIALIZER), timeScale(1), trackId(-1), firstBufferProcessed(false), demuxPad(NULL), demuxProbeId(0), acceptDemuxPads(false)
 	{
 	}
 
@@ -149,6 +150,7 @@ struct gst_media_stream
 	{
 		g_clear_object(&sinkbin);
 		g_clear_object(&source);
+		g_clear_object(&demuxPad);
 	}
 
 	gst_media_stream(const gst_media_stream &) = delete;
@@ -270,6 +272,7 @@ private:
 public:
 #endif
 	guint bufferingTimeoutTimerId;                    /**< ID of timer handler created for buffering timeout. */
+	std::mutex elementMutex;                                  /**< Protects shared GStreamer object members. */
 	GstElement *video_dec;                                    /**< Video decoder used by pipeline. */
 	GstElement *audio_dec;                                    /**< Audio decoder used by pipeline. */
 	GstElement *video_sink;                                   /**< Video sink used by pipeline. */
