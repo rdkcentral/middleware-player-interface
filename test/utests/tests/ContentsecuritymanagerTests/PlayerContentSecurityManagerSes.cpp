@@ -20,8 +20,236 @@
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>
 #include <stdio.h>
+#include <limits>
+#include <sstream>
 #include "ContentSecurityManagerSession.h"
 
+#ifdef SESSION_ID_WPE_JSON
+#include <core/core.h>
+#endif
+
+TEST(ContentSecurityManagerSessionId, NumericBoundariesRemainExact)
+{
+    const int64_t values[] = {
+        std::numeric_limits<int64_t>::min(), -1, 0, 1,
+        9007199254740991LL, 9007199254740992LL, 9007199254740993LL,
+        std::numeric_limits<int64_t>::max()
+    };
+    for (const auto value : values)
+    {
+        SCOPED_TRACE(value);
+        const ContentSecurityManagerSessionId id(value);
+        EXPECT_FALSE(id.IsString());
+        EXPECT_EQ(id.Number(), value);
+        EXPECT_EQ(id.String(), std::to_string(value));
+        EXPECT_EQ(id.IsValid(), value > 0);
+    }
+}
+
+TEST(ContentSecurityManagerSessionId, DecimalStringsRemainDistinct)
+{
+    const ContentSecurityManagerSessionId numeric(42);
+    const ContentSecurityManagerSessionId decimal(std::string("42"));
+    const ContentSecurityManagerSessionId padded(std::string("0042"));
+    EXPECT_FALSE(numeric == decimal);
+    EXPECT_FALSE(decimal == padded);
+    EXPECT_NE(numeric < decimal, decimal < numeric);
+    EXPECT_NE(decimal < padded, padded < decimal);
+    for (const auto& text : {"42", "0042", "9007199254740993",
+        "9223372036854775807", "9223372036854775808"})
+    {
+        const ContentSecurityManagerSessionId id{std::string(text)};
+        EXPECT_TRUE(id.IsString());
+        EXPECT_TRUE(id.IsValid());
+        EXPECT_EQ(id.String(), text);
+    }
+}
+
+TEST(ContentSecurityManagerSessionId, UuidCopyAssignmentAndLoggingAreLossless)
+{
+    const std::string uuid = "550e8400-E29B-41d4-A716-446655440000";
+    const ContentSecurityManagerSessionId original(uuid);
+    const ContentSecurityManagerSessionId copy(original);
+    ContentSecurityManagerSessionId assigned(42);
+    assigned = copy;
+    EXPECT_EQ(copy, original);
+    EXPECT_EQ(assigned, original);
+    EXPECT_TRUE(assigned.IsString());
+    EXPECT_TRUE(assigned.IsValid());
+    EXPECT_EQ(assigned.String(), uuid);
+    std::ostringstream stream;
+    stream << assigned;
+    EXPECT_EQ(stream.str(), uuid);
+    assigned = ContentSecurityManagerSessionId(42);
+    EXPECT_FALSE(assigned.IsString());
+    EXPECT_EQ(assigned.Number(), 42);
+}
+
+TEST(ContentSecurityManagerSessionId, InvalidSentinelsAreRejected)
+{
+    const ContentSecurityManagerSessionId invalid;
+    EXPECT_FALSE(invalid.IsValid());
+    EXPECT_FALSE(invalid.IsString());
+    EXPECT_EQ(invalid.Number(), CONTENT_SECURITY_MGR_INVALID_SESSION_ID);
+    for (const auto& text : {"", "0", "-1", "-42", "-uuid"})
+    {
+        const ContentSecurityManagerSessionId id{std::string(text)};
+        SCOPED_TRACE(text);
+        EXPECT_TRUE(id.IsString());
+        EXPECT_FALSE(id.IsValid());
+        EXPECT_EQ(id.String(), text);
+        ContentSecurityManagerSession session(id, 17);
+        EXPECT_FALSE(session.isSessionValid());
+        EXPECT_FALSE(session.getSessionID().IsValid());
+    }
+    for (const int64_t value : {std::numeric_limits<int64_t>::min(),
+        int64_t(-1), int64_t(0)})
+    {
+        ContentSecurityManagerSession session(value, 17);
+        EXPECT_FALSE(session.isSessionValid());
+        EXPECT_EQ(session.getSessionID(), invalid);
+    }
+}
+
+TEST(ContentSecurityManagerSession, RegistryKeepsRepresentationsDistinct)
+{
+    const ContentSecurityManagerSessionId decimal(std::string("42"));
+    const ContentSecurityManagerSessionId padded(std::string("0042"));
+    const ContentSecurityManagerSessionId uuid(
+        std::string("550e8400-e29b-41d4-a716-446655440000"));
+    ContentSecurityManagerSession numericSession(42, 11);
+    ContentSecurityManagerSession decimalSession(decimal, 22);
+    ContentSecurityManagerSession paddedSession(padded, 33);
+    ContentSecurityManagerSession uuidSession(uuid, 44);
+    EXPECT_EQ(numericSession.getSessionID(), ContentSecurityManagerSessionId(42));
+    EXPECT_EQ(decimalSession.getSessionID(), decimal);
+    EXPECT_EQ(paddedSession.getSessionID(), padded);
+    EXPECT_EQ(uuidSession.getSessionID(), uuid);
+    ContentSecurityManagerSession sameDecimal(decimal, 55);
+    EXPECT_EQ(decimalSession.getInputSummaryHash(), 55u);
+    EXPECT_EQ(sameDecimal.getInputSummaryHash(), 55u);
+    EXPECT_EQ(numericSession.getInputSummaryHash(), 11u);
+    EXPECT_EQ(paddedSession.getInputSummaryHash(), 33u);
+    EXPECT_EQ(uuidSession.getInputSummaryHash(), 44u);
+}
+
+TEST(ContentSecurityManagerSession, CopiesRetainOwnershipUntilLastReference)
+{
+    const ContentSecurityManagerSessionId ids[] = {
+        42, ContentSecurityManagerSessionId(std::string("42")),
+        ContentSecurityManagerSessionId(
+            std::string("550e8400-e29b-41d4-a716-446655440000"))
+    };
+    for (const auto& id : ids)
+    {
+        SCOPED_TRACE(id.String());
+        ContentSecurityManagerSession assigned;
+        {
+            ContentSecurityManagerSession original(id, 101);
+            ContentSecurityManagerSession copy(original);
+            assigned = copy;
+            original.setSessionInvalid();
+            EXPECT_FALSE(original.isSessionValid());
+            EXPECT_TRUE(copy.isSessionValid());
+            EXPECT_EQ(copy.getSessionID(), id);
+        }
+        ASSERT_TRUE(assigned.isSessionValid());
+        EXPECT_EQ(assigned.getSessionID(), id);
+        {
+            ContentSecurityManagerSession sameId(id, 202);
+            EXPECT_EQ(assigned.getInputSummaryHash(), 202u);
+        }
+        EXPECT_TRUE(assigned.isSessionValid());
+        assigned.setSessionInvalid();
+        EXPECT_FALSE(assigned.isSessionValid());
+        EXPECT_FALSE(assigned.getSessionID().IsValid());
+        EXPECT_EQ(assigned.getInputSummaryHash(), 0u);
+        ContentSecurityManagerSession reopened(id, 303);
+        EXPECT_EQ(reopened.getSessionID(), id);
+        EXPECT_EQ(reopened.getInputSummaryHash(), 303u);
+    }
+}
+
+TEST(ContentSecurityManagerSessionId, WpeNumericJsonRoundTripIsExact)
+{
+#ifdef SESSION_ID_WPE_JSON
+    for (const auto& number : {"-9223372036854775808", "-1", "0", "1",
+        "9007199254740991", "9007199254740992", "9007199254740993",
+        "9223372036854775807"})
+    {
+        SCOPED_TRACE(number);
+        const std::string json = std::string("{\"sessionId\":") + number + "}";
+        WPEFramework::Core::JSON::VariantContainer input;
+        ASSERT_TRUE(input.FromString(json));
+        const auto id = ContentSecurityManagerSessionId::FromJson(input["sessionId"]);
+        EXPECT_FALSE(id.IsString());
+        EXPECT_EQ(id.Number(), std::stoll(number));
+        WPEFramework::Core::JSON::VariantContainer output;
+        id.ToJson(output["sessionId"]);
+        EXPECT_EQ(output["sessionId"].Content(),
+            WPEFramework::Core::JSON::Variant::type::NUMBER);
+        std::string serialized;
+        output.ToString(serialized);
+        EXPECT_EQ(serialized, json);
+        WPEFramework::Core::JSON::VariantContainer reparsed;
+        ASSERT_TRUE(reparsed.FromString(serialized));
+        EXPECT_EQ(ContentSecurityManagerSessionId::FromJson(reparsed["sessionId"]), id);
+    }
+#else
+    GTEST_SKIP() << "WPEFrameworkCore is not installed";
+#endif
+}
+
+TEST(ContentSecurityManagerSessionId, WpeStringJsonRoundTripPreservesType)
+{
+#ifdef SESSION_ID_WPE_JSON
+    for (const auto& text : {"42", "0042", "9007199254740993",
+        "9223372036854775808", "550e8400-E29B-41d4-A716-446655440000",
+        "", "0", "-1"})
+    {
+        SCOPED_TRACE(text);
+        const std::string json = std::string("{\"sessionId\":\"") + text + "\"}";
+        WPEFramework::Core::JSON::VariantContainer input;
+        ASSERT_TRUE(input.FromString(json));
+        const auto id = ContentSecurityManagerSessionId::FromJson(input["sessionId"]);
+        EXPECT_TRUE(id.IsString());
+        EXPECT_EQ(id.String(), text);
+        EXPECT_FALSE(id == ContentSecurityManagerSessionId(42));
+        WPEFramework::Core::JSON::VariantContainer output;
+        id.ToJson(output["sessionId"]);
+        EXPECT_EQ(output["sessionId"].Content(),
+            WPEFramework::Core::JSON::Variant::type::STRING);
+        std::string serialized;
+        output.ToString(serialized);
+        EXPECT_EQ(serialized, json);
+        WPEFramework::Core::JSON::VariantContainer reparsed;
+        ASSERT_TRUE(reparsed.FromString(serialized));
+        EXPECT_EQ(ContentSecurityManagerSessionId::FromJson(reparsed["sessionId"]), id);
+    }
+#else
+    GTEST_SKIP() << "WPEFrameworkCore is not installed";
+#endif
+}
+
+TEST(ContentSecurityManagerSessionId, WpeUnsupportedJsonTypesAreInvalid)
+{
+#ifdef SESSION_ID_WPE_JSON
+    for (const auto& json : {"{}", "{\"sessionId\":null}",
+        "{\"sessionId\":true}", "{\"sessionId\":false}",
+        "{\"sessionId\":[]}", "{\"sessionId\":{}}"})
+    {
+        SCOPED_TRACE(json);
+        WPEFramework::Core::JSON::VariantContainer input;
+        ASSERT_TRUE(input.FromString(json));
+        const auto id = ContentSecurityManagerSessionId::FromJson(input["sessionId"]);
+        EXPECT_FALSE(id.IsValid());
+        EXPECT_FALSE(id.IsString());
+        EXPECT_EQ(id.Number(), CONTENT_SECURITY_MGR_INVALID_SESSION_ID);
+    }
+#else
+    GTEST_SKIP() << "WPEFrameworkCore is not installed";
+#endif
+}
 
 // Test case for the default constructor of ContentSecurityManagerSession
 /**
@@ -90,7 +318,7 @@ TEST(ContentSecurityManagerSession, CopyValidSession) {
         std::cout << "Invoked ContentSecurityManagerSession(100, 12345) constructor." << std::endl;
         
         // Debug log: Retrieve original session state
-        int64_t origSessionID = originalSession.getSessionID();
+        int64_t origSessionID = originalSession.getSessionID().Number();
         std::size_t origInputSummaryHash = originalSession.getInputSummaryHash();
         std::cout << "Original session getSessionID returned: " << origSessionID << std::endl;
         std::cout << "Original session getInputSummaryHash returned: " << origInputSummaryHash << std::endl;
@@ -100,7 +328,7 @@ TEST(ContentSecurityManagerSession, CopyValidSession) {
         std::cout << "Invoked copy constructor on a valid session object." << std::endl;
         
         // Debug log: Retrieve copied session state
-        int64_t copiedSessionID = copiedSession.getSessionID();
+        int64_t copiedSessionID = copiedSession.getSessionID().Number();
         std::size_t copiedInputSummaryHash = copiedSession.getInputSummaryHash();
         std::cout << "Copied session getSessionID returned: " << copiedSessionID << std::endl;
         std::cout << "Copied session getInputSummaryHash returned: " << copiedInputSummaryHash << std::endl;
@@ -604,7 +832,7 @@ TEST(ContentSecurityManagerSession, PositiveValidPositiveSessionId) {
         std::cout << "Invoked parameterized constructor with sessionID = " << expectedID
                   << " and inputSummaryHash = " << 0 << std::endl;
         std::cout << "Invoking getSessionID()" << std::endl;
-        int64_t sessionID = session.getSessionID();
+        int64_t sessionID = session.getSessionID().Number();
         std::cout << "getSessionID() returned " << sessionID << std::endl;
         EXPECT_EQ(sessionID, expectedID);
     });
@@ -639,7 +867,7 @@ TEST(ContentSecurityManagerSession, PositiveValidZeroSessionId) {
         std::cout << "Invoked parameterized constructor with sessionID = " << expectedID
                   << " and inputSummaryHash = " << 0 << std::endl;
         std::cout << "Invoking getSessionID()" << std::endl;
-        int64_t sessionID = session.getSessionID();
+        int64_t sessionID = session.getSessionID().Number();
         std::cout << "getSessionID() returned " << sessionID << std::endl;
         EXPECT_EQ(sessionID, expectedID);
     });
@@ -674,7 +902,7 @@ TEST(ContentSecurityManagerSession, BoundaryMaxInt64) {
         std::cout << "Invoked parameterized constructor with sessionID = " << expectedID
                   << " and inputSummaryHash = " << 0 << std::endl;
         std::cout << "Invoking getSessionID()" << std::endl;
-        int64_t sessionID = session.getSessionID();
+        int64_t sessionID = session.getSessionID().Number();
         std::cout << "getSessionID() returned " << sessionID << std::endl;
         EXPECT_EQ(sessionID, expectedID);
     });
@@ -710,7 +938,7 @@ TEST(ContentSecurityManagerSession, BoundaryMinInt64) {
         std::cout << "Invoked parameterized constructor with sessionID = " << expectedID
                   << " and inputSummaryHash = " << 0 << std::endl;
         std::cout << "Invoking getSessionID()" << std::endl;
-        int64_t sessionID = session.getSessionID();
+        int64_t sessionID = session.getSessionID().Number();
         std::cout << "getSessionID() returned " << sessionID << std::endl;
         EXPECT_EQ(sessionID, expectedID);
     });
@@ -742,7 +970,7 @@ TEST(ContentSecurityManagerSession, DefaultConstructorTest_SessionIDZero) {
         ContentSecurityManagerSession session;
         std::cout << "Invoked default constructor" << std::endl;
         std::cout << "Invoking getSessionID()" << std::endl;
-        int64_t sessionID = session.getSessionID();
+        int64_t sessionID = session.getSessionID().Number();
         std::cout << "getSessionID() returned " << sessionID << std::endl;
         EXPECT_EQ(sessionID, int64_t(0));
     });

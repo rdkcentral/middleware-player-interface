@@ -71,9 +71,17 @@ SecManagerThunder::SecManagerThunder() : mSecManagerObj(SECMANAGER_CALL_SIGN),
 		JsonObject result;
 		JsonObject param;
 		param["clientId"] = "player";
-		param["sessionId"] = 0; //Instructs closePlaybackSession to close all open 'player' sessions
+		param["sessionId"] = 0;
 		MW_LOG_WARN("SecManager call closePlaybackSession to ensure no old sessions exist.");
 		bool rpcResult = mSecManagerObj.InvokeJSONRPC("closePlaybackSession", param, result);
+		if (result.HasLabel("success") && !result["success"].Boolean())
+		{
+			JsonObject stringResult;
+			param["sessionId"] = "";
+			rpcResult = mSecManagerObj.InvokeJSONRPC(
+				"closePlaybackSession", param, stringResult);
+			result = stringResult;
+		}
 
 		if (rpcResult && result["success"].Boolean())
 		{
@@ -180,7 +188,7 @@ bool SecManagerThunder::AcquireLicenseOpenOrUpdate( std::string clientId, std::s
 	if (session.isSessionValid())
 	{
 		apiName = "updatePlaybackSession";
-		param["sessionId"] = session.getSessionID();
+		session.getSessionID().ToJson(param["sessionId"]);
 	}
 
 #ifdef DEBUG_SECMANAGER
@@ -225,12 +233,19 @@ bool SecManagerThunder::AcquireLicenseOpenOrUpdate( std::string clientId, std::s
 #endif
 					if (response["success"].Boolean())
 					{
+						const auto sessionId = ContentSecurityManagerSessionId::FromJson(
+							response["sessionId"]);
+						if (!sessionId.IsValid())
+						{
+							MW_LOG_ERR("SecManager %s returned an invalid session ID", apiName);
+							return false;
+						}
 						/*
 						 * Ensure all sessions have a Session ID created to manage lifetime
 						 * multiple object creation is OK as an existing instance should be returned
 						 * where input data changes e.g. following a call to updatePlaybackSession
 						 * the input data to the shared session is updated here*/
-						newSession = ContentSecurityManagerSession(response["sessionId"].Number(), 
+						newSession = ContentSecurityManagerSession(sessionId,
 								ContentSecurityManager::getInputSummaryHash(moneyTraceMetadata, contentMetadata,
 									contMetaLen, licenseRequest, keySystemId,
 									mediaUsage, accessToken, isVideoMuted));
@@ -284,7 +299,7 @@ bool SecManagerThunder::AcquireLicenseOpenOrUpdate( std::string clientId, std::s
 						 * they were built for the open call.
 						 */
 						apiName = "updatePlaybackSession";
-						param["sessionId"] = session.getSessionID();
+						session.getSessionID().ToJson(param["sessionId"]);
 					}
 
 				}
@@ -359,15 +374,19 @@ bool SecManagerThunder::AcquireLicenseOpenOrUpdate( std::string clientId, std::s
 /**
  * @brief To update session state to SecManager
  */
-bool SecManagerThunder::SetDrmSessionState(int64_t sessionId, bool active)
+bool SecManagerThunder::SetDrmSessionState(const ContentSecurityManagerSessionId& sessionId, bool active)
 {
+	if (!sessionId.IsValid())
+	{
+		return false;
+	}
 	bool success = false;
 	bool rpcResult = false;
 	JsonObject result;
 	JsonObject param;
 	param["clientId"] = "player";
-	param["sessionId"] = sessionId;
-	MW_LOG_INFO("%s:%d SecManager call setPlaybackSessionState for ID: %" PRId64 " and state: %d", __FUNCTION__, __LINE__, sessionId, active);
+	sessionId.ToJson(param["sessionId"]);
+	MW_LOG_INFO("%s:%d SecManager call setPlaybackSessionState for ID: %s and state: %d", __FUNCTION__, __LINE__, sessionId.String().c_str(), active);
 	if (active)
 	{
 		param["sessionState"] = "active";
@@ -392,12 +411,12 @@ bool SecManagerThunder::SetDrmSessionState(int64_t sessionId, bool active)
 		{
 			std::string responseStr;
 			result.ToString(responseStr);
-			MW_LOG_ERR("%s:%d SecManager setPlaybackSessionState failed for ID: %" PRId64 ", active:%d and result: %s", __FUNCTION__, __LINE__, sessionId, active, responseStr.c_str());
+			MW_LOG_ERR("%s:%d SecManager setPlaybackSessionState failed for ID: %s, active:%d and result: %s", __FUNCTION__, __LINE__, sessionId.String().c_str(), active, responseStr.c_str());
 		}
 	}
 	else
 	{
-		MW_LOG_ERR("%s:%d SecManager setPlaybackSessionState failed for ID: %" PRId64 " and active: %d", __FUNCTION__, __LINE__, sessionId, active);
+		MW_LOG_ERR("%s:%d SecManager setPlaybackSessionState failed for ID: %s and active: %d", __FUNCTION__, __LINE__, sessionId.String().c_str(), active);
 	}
 	return success;
 }
@@ -405,14 +424,18 @@ bool SecManagerThunder::SetDrmSessionState(int64_t sessionId, bool active)
 /**
  * @brief To notify SecManager to release a session
  */
-void SecManagerThunder::CloseDrmSession(int64_t sessionId)
+void SecManagerThunder::CloseDrmSession(const ContentSecurityManagerSessionId& sessionId)
 {
+	if (!sessionId.IsValid())
+	{
+		return;
+	}
 	bool rpcResult = false;
 	JsonObject result;
 	JsonObject param;
 	param["clientId"] = "player";
-	param["sessionId"] = sessionId;
-	MW_LOG_INFO("%s:%d SecManager call closePlaybackSession for ID: %" PRId64 "", __FUNCTION__, __LINE__, sessionId);
+	sessionId.ToJson(param["sessionId"]);
+	MW_LOG_INFO("%s:%d SecManager call closePlaybackSession for ID: %s", __FUNCTION__, __LINE__, sessionId.String().c_str());
 
 	{
 		std::lock_guard<std::mutex> lock(mSecMutex);
@@ -425,29 +448,33 @@ void SecManagerThunder::CloseDrmSession(int64_t sessionId)
 		{
 			std::string responseStr;
 			result.ToString(responseStr);
-			MW_LOG_ERR("%s:%d SecManager closePlaybackSession failed for ID: %" PRId64 " and result: %s", __FUNCTION__, __LINE__, sessionId, responseStr.c_str());
+			MW_LOG_ERR("%s:%d SecManager closePlaybackSession failed for ID: %s and result: %s", __FUNCTION__, __LINE__, sessionId.String().c_str(), responseStr.c_str());
 		}
 	}
 	else
 	{
-		MW_LOG_ERR("%s:%d SecManager closePlaybackSession failed for ID: %" PRId64 "", __FUNCTION__, __LINE__, sessionId);
+		MW_LOG_ERR("%s:%d SecManager closePlaybackSession failed for ID: %s", __FUNCTION__, __LINE__, sessionId.String().c_str());
 	}
 }
 
 /**
  * @brief To update session state to SecManager
  */
-bool SecManagerThunder::setWindowSize(int64_t sessionId, int64_t video_width, int64_t video_height)
+bool SecManagerThunder::setWindowSize(const ContentSecurityManagerSessionId& sessionId, int64_t video_width, int64_t video_height)
 {
+	if (!sessionId.IsValid())
+	{
+		return false;
+	}
 	bool rpcResult = false;
 	JsonObject result;
 	JsonObject param;
 
-	param["sessionId"] = sessionId;
+	sessionId.ToJson(param["sessionId"]);
 	param["videoWidth"] = video_width;
 	param["videoHeight"] = video_height;
 
-	MW_LOG_INFO("%s:%d SecManager call setVideoWindowSize for ID: %" PRId64 "", __FUNCTION__, __LINE__, sessionId);
+	MW_LOG_INFO("%s:%d SecManager call setVideoWindowSize for ID: %s", __FUNCTION__, __LINE__, sessionId.String().c_str());
 	{
 		std::lock_guard<std::mutex> lock(mSecMutex);
 		rpcResult = mSecManagerObj.InvokeJSONRPC("setVideoWindowSize", param, result);
@@ -459,14 +486,14 @@ bool SecManagerThunder::setWindowSize(int64_t sessionId, int64_t video_width, in
 		{
 			std::string responseStr;
 			result.ToString(responseStr);
-			MW_LOG_ERR("%s:%d SecManager setVideoWindowSize failed for ID: %" PRId64 " and result: %s", __FUNCTION__, __LINE__, sessionId, responseStr.c_str());
+			MW_LOG_ERR("%s:%d SecManager setVideoWindowSize failed for ID: %s and result: %s", __FUNCTION__, __LINE__, sessionId.String().c_str(), responseStr.c_str());
 			rpcResult = false;
 		}
 
 	}
 	else
 	{
-		MW_LOG_ERR("%s:%d SecManager setVideoWindowSize failed for ID: %" PRId64 "", __FUNCTION__, __LINE__, sessionId);
+		MW_LOG_ERR("%s:%d SecManager setVideoWindowSize failed for ID: %s", __FUNCTION__, __LINE__, sessionId.String().c_str());
 	}
 	return rpcResult;
 }
@@ -474,19 +501,23 @@ bool SecManagerThunder::setWindowSize(int64_t sessionId, int64_t video_width, in
 /**
  * @brief To set Playback Speed State to SecManager
  */
-bool SecManagerThunder::SetPlaybackPosition(int64_t sessionId, float playback_speed, int32_t playback_position)
+bool SecManagerThunder::SetPlaybackPosition(const ContentSecurityManagerSessionId& sessionId, float playback_speed, int32_t playback_position)
 {
+	if (!sessionId.IsValid())
+	{
+		return false;
+	}
 	bool rpcResult = false;
 	JsonObject result;
 	JsonObject param;
 	//mSpeedStateMutex is used to avoid any speedstate event to go when a delayed event is in progress results change in order of event call (i.e, if user tries a trickplay within half a second of tune)
 	std::lock_guard<std::mutex> lock(mSpeedStateMutex);
 
-	param["sessionId"] = sessionId;
+	sessionId.ToJson(param["sessionId"]);
 	param["playbackSpeed"] = playback_speed;
 	param["playbackPosition"] = playback_position;
 
-	MW_LOG_INFO("%s:%d SecManager call setPlaybackSpeedState for ID: %" PRId64 "", __FUNCTION__, __LINE__, sessionId);
+	MW_LOG_INFO("%s:%d SecManager call setPlaybackSpeedState for ID: %s", __FUNCTION__, __LINE__, sessionId.String().c_str());
 
 	{
 		std::lock_guard<std::mutex> lock(mSecMutex);
@@ -499,13 +530,13 @@ bool SecManagerThunder::SetPlaybackPosition(int64_t sessionId, float playback_sp
 		{
 			std::string responseStr;
 			result.ToString(responseStr);
-			MW_LOG_ERR("%s:%d SecManager setPlaybackSpeedState failed for ID: %" PRId64 " and result: %s", __FUNCTION__, __LINE__, sessionId, responseStr.c_str());
+			MW_LOG_ERR("%s:%d SecManager setPlaybackSpeedState failed for ID: %s and result: %s", __FUNCTION__, __LINE__, sessionId.String().c_str(), responseStr.c_str());
 			rpcResult = false;
 		}
 	}
 	else
 	{
-		MW_LOG_ERR("%s:%d SecManager setPlaybackSpeedState failed for ID: %" PRId64 "", __FUNCTION__, __LINE__, sessionId);
+		MW_LOG_ERR("%s:%d SecManager setPlaybackSpeedState failed for ID: %s", __FUNCTION__, __LINE__, sessionId.String().c_str());
 	}
 	return rpcResult;
 }
@@ -514,14 +545,18 @@ bool SecManagerThunder::SetPlaybackPosition(int64_t sessionId, float playback_sp
 /**
  * @brief To Load ClutWatermark
  */
-bool SecManagerThunder::loadClutWatermark(int64_t sessionId, int64_t graphicId, int64_t watermarkClutBufferKey, int64_t watermarkImageBufferKey, int64_t clutPaletteSize,
+bool SecManagerThunder::loadClutWatermark(const ContentSecurityManagerSessionId& sessionId, int64_t graphicId, int64_t watermarkClutBufferKey, int64_t watermarkImageBufferKey, int64_t clutPaletteSize,
 		const char* clutPaletteFormat, int64_t watermarkWidth, int64_t watermarkHeight, float aspectRatio)
 {
+	if (!sessionId.IsValid())
+	{
+		return false;
+	}
 	bool rpcResult = false;
 	JsonObject result;
 	JsonObject param;
 
-	param["sessionId"] = sessionId;
+	sessionId.ToJson(param["sessionId"]);
 	param["graphicId"] = graphicId;
 	param["watermarkClutBufferKey"] = watermarkClutBufferKey;
 	param["watermarkImageBufferKey"] = watermarkImageBufferKey;
@@ -531,7 +566,7 @@ bool SecManagerThunder::loadClutWatermark(int64_t sessionId, int64_t graphicId, 
 	param["watermarkHeight"] = watermarkHeight;
 	param["aspectRatio"] = std::to_string(aspectRatio).c_str();
 
-	MW_LOG_INFO("%s:%d SecManager call loadClutWatermark for ID: %" PRId64 "", __FUNCTION__, __LINE__, sessionId);
+	MW_LOG_INFO("%s:%d SecManager call loadClutWatermark for ID: %s", __FUNCTION__, __LINE__, sessionId.String().c_str());
 
 	{
 		std::lock_guard<std::mutex> lock(mSecMutex);
@@ -544,13 +579,13 @@ bool SecManagerThunder::loadClutWatermark(int64_t sessionId, int64_t graphicId, 
 		{
 			std::string responseStr;
 			result.ToString(responseStr);
-			MW_LOG_ERR("%s:%d SecManager loadClutWatermark failed for ID: %" PRId64 " and result: %s", __FUNCTION__, __LINE__, sessionId, responseStr.c_str());
+			MW_LOG_ERR("%s:%d SecManager loadClutWatermark failed for ID: %s and result: %s", __FUNCTION__, __LINE__, sessionId.String().c_str(), responseStr.c_str());
 			rpcResult = false;
 		}
 	}
 	else
 	{
-		MW_LOG_ERR("%s:%d SecManager loadClutWatermark failed for ID: %" PRId64 "", __FUNCTION__, __LINE__, sessionId);
+		MW_LOG_ERR("%s:%d SecManager loadClutWatermark failed for ID: %s", __FUNCTION__, __LINE__, sessionId.String().c_str());
 	}
 	return rpcResult;
 }
@@ -612,13 +647,20 @@ bool SecManagerThunder::getSchedulerStatus ()
  */
 void SecManagerThunder::watermarkSessionHandler(const JsonObject& parameters)
 {
+	const auto sessionId = ContentSecurityManagerSessionId::FromJson(
+		parameters["sessionId"]);
+	if (!sessionId.IsValid())
+	{
+		MW_LOG_ERR("SecManager onWatermarkSession received an invalid session ID");
+		return;
+	}
 	std::string param;
 	parameters.ToString(param);
 	MW_LOG_WARN("ContentSecurityManager::%s:%d i/p params: %s", __FUNCTION__, __LINE__, param.c_str());
-	std::function<void(uint32_t, uint32_t, const std::string&)> sendWatermarkEvent_CB = ContentSecurityManager::getWatermarkSessionEvent_CB();
+	std::function<void(const ContentSecurityManagerSessionId&, uint32_t, const std::string&)> sendWatermarkEvent_CB = ContentSecurityManager::getWatermarkSessionEvent_CB();
 	if (nullptr != sendWatermarkEvent_CB)
 	{
-		sendWatermarkEvent_CB( parameters["sessionId"].Number(),parameters["conditionContext"].Number(),parameters["watermarkingSystem"].String());
+		sendWatermarkEvent_CB(sessionId,parameters["conditionContext"].Number(),parameters["watermarkingSystem"].String());
 	}
 }
 
@@ -638,7 +680,8 @@ void SecManagerThunder::addWatermarkHandler(const JsonObject& parameters)
 		int smKey = parameters["graphicImageBufferKey"].Number();
 		int smSize = parameters["graphicImageSize"].Number();/*ToDo : graphicImageSize (long) long conversion*/
 		bool adjustVisibility = parameters["adjustVisibilityRequired"].Boolean();
-		int sessionId = parameters["sessionId"].Number();
+		const auto sessionId = ContentSecurityManagerSessionId::FromJson(
+			parameters["sessionId"]);
 		MW_LOG_WARN("ContentSecurityManager::%s:%d graphicId : %d index : %d ", __FUNCTION__, __LINE__, graphicId, zIndex);
 		MW_LOG_WARN("ContentSecurityManager::%s:%d graphicId : %d smKey: %d smSize: %d", __FUNCTION__, __LINE__, graphicId, smKey, smSize);
 		int taskId = PLAYER_TASK_ID_INVALID;
@@ -978,9 +1021,9 @@ bool SecManagerThunder::IsWatermarkOpCurrent(int graphicId, std::uint64_t genera
 /**
  * @brief GetWaterMarkPalette
  */
-void SecManagerThunder::GetWaterMarkPalette(int sessionId, int graphicId, std::uint64_t generation)
+void SecManagerThunder::GetWaterMarkPalette(const ContentSecurityManagerSessionId& sessionId, int graphicId, std::uint64_t generation)
 {
-	if (!IsWatermarkOpCurrent(graphicId, generation))
+	if (!sessionId.IsValid() || !IsWatermarkOpCurrent(graphicId, generation))
 	{
 		return;
 	}

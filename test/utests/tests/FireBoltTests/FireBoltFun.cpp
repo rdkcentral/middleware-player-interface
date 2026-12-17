@@ -562,7 +562,7 @@ TEST(ContentProtectionFirebolt, PositiveTestWithValidParameters) {
         std::string keySystem = "widevine";
         std::string licenseRequest = "licenseChallenge";
         std::string initData = "initDataPayload";
-        int64_t sessionId = 0;
+        ContentSecurityManagerSessionId sessionId = 0;
         std::string response = "";
         int32_t err = 0;
       
@@ -577,6 +577,7 @@ TEST(ContentProtectionFirebolt, PositiveTestWithValidParameters) {
       
         // Invoke the method.
         bool result = cp.OpenDrmSession(clientId, appId, keySystem, licenseRequest, initData, sessionId, err, response);
+        std::cout << "sessionId (after): " << sessionId.String() << std::endl;
       
         // Log the returned value and modified clientId and response.
         std::cout << "Method OpenDrmSession returned: " << std::boolalpha << result << std::endl;
@@ -625,7 +626,7 @@ TEST(ContentProtectionFirebolt, NegativeTestEmptyClientId) {
         std::string keySystem = "widevine";
         std::string licenseRequest = "licenseChallenge";
         std::string initData = "initDataPayload";
-        int64_t sessionId = 0;
+        ContentSecurityManagerSessionId sessionId = 0;
         std::string response = "";
         int32_t err = 0;
   
@@ -640,6 +641,7 @@ TEST(ContentProtectionFirebolt, NegativeTestEmptyClientId) {
   
         // Invoke the method.
         bool result = cp.OpenDrmSession(clientId, appId, keySystem, licenseRequest, initData, sessionId, err, response);
+        std::cout << "sessionId (after): " << sessionId.String() << std::endl;
   
         // Log the returned value.
         std::cout << "Method OpenDrmSession returned: " << std::boolalpha << result << std::endl;
@@ -685,7 +687,7 @@ TEST(ContentProtectionFirebolt, NegativeTestEmptyAppId) {
         std::string keySystem = "widevine";
         std::string licenseRequest = "licenseChallenge";
         std::string initData = "initDataPayload";
-        int64_t sessionId = 0;
+        ContentSecurityManagerSessionId sessionId = 0;
         std::string response = "";
         int32_t err = 0;
 
@@ -700,6 +702,7 @@ TEST(ContentProtectionFirebolt, NegativeTestEmptyAppId) {
   
         // Invoke the method.
         bool result = cp.OpenDrmSession(clientId, appId, keySystem, licenseRequest, initData, sessionId, err, response);
+        std::cout << "sessionId (after): " << sessionId.String() << std::endl;
   
         // Log the returned value.
         std::cout << "Method OpenDrmSession returned: " << std::boolalpha << result << std::endl;
@@ -749,7 +752,7 @@ TEST(ContentProtectionFirebolt, NegativeTestEmptyKeySystem) {
         std::string keySystem = "";
         std::string licenseRequest = "licenseChallenge";
         std::string initData = "initDataPayload";
-        int64_t sessionId = 0;
+        ContentSecurityManagerSessionId sessionId = 0;
         std::string response = "";
         int32_t err = 0;
   
@@ -764,6 +767,7 @@ TEST(ContentProtectionFirebolt, NegativeTestEmptyKeySystem) {
   
         // Invoke the method.
         bool result = cp.OpenDrmSession(clientId, appId, keySystem, licenseRequest, initData, sessionId, err,response);
+        std::cout << "sessionId (after): " << sessionId.String() << std::endl;
   
         // Log the returned value.
         std::cout << "Method OpenDrmSession returned: " << std::boolalpha << result << std::endl;
@@ -809,7 +813,7 @@ TEST(ContentProtectionFirebolt, NegativeTestEmptyLicenseRequest) {
         std::string keySystem = "widevine";
         std::string licenseRequest = "";
         std::string initData = "initDataPayload";
-        int64_t sessionId = 0;
+        ContentSecurityManagerSessionId sessionId = 0;
         std::string response = "";
         int32_t err = 0;
   
@@ -824,6 +828,7 @@ TEST(ContentProtectionFirebolt, NegativeTestEmptyLicenseRequest) {
   
         // Invoke the method.
         bool result = cp.OpenDrmSession(clientId, appId, keySystem, licenseRequest, initData, sessionId,err,response);
+        std::cout << "sessionId (after): " << sessionId.String() << std::endl;
   
         // Log the returned value.
         std::cout << "Method OpenDrmSession returned: " << std::boolalpha << result << std::endl;
@@ -868,7 +873,7 @@ TEST(ContentProtectionFirebolt, NegativeTestEmptyInitData) {
         std::string keySystem = "widevine";
         std::string licenseRequest = "licenseChallenge";
         std::string initData = "";
-        int64_t sessionId = 0;
+        ContentSecurityManagerSessionId sessionId = 0;
         std::string response = "";
         int32_t err = 0;
   
@@ -883,6 +888,7 @@ TEST(ContentProtectionFirebolt, NegativeTestEmptyInitData) {
   
         // Invoke the method.
         bool result = cp.OpenDrmSession(clientId, appId, keySystem, licenseRequest, initData, sessionId, err, response);
+        std::cout << "sessionId (after): " << sessionId.String() << std::endl;
   
         // Log the returned value.
         std::cout << "Method OpenDrmSession returned: " << std::boolalpha << result << std::endl;

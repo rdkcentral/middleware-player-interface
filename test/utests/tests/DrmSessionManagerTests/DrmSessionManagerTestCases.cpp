@@ -50,7 +50,7 @@ extern MockOpenCdmSessionAdapter *g_mockOpenCdmSessionAdapter;
 class TestableDrmSessionManager : public DrmSessionManager
 {
 public:
-	TestableDrmSessionManager(int maxDrmSessions, void *player, std::function<void(uint32_t, uint32_t, const std::string&)> watermarkCallback)
+	TestableDrmSessionManager(int maxDrmSessions, void *player, std::function<void(const ContentSecurityManagerSessionId&, uint32_t, const std::string&)> watermarkCallback)
 		: DrmSessionManager(maxDrmSessions, player, watermarkCallback), mMaxSessions(maxDrmSessions)
 	{
 	}
@@ -82,6 +82,49 @@ public:
 private:
 	int mMaxSessions;
 };
+
+TEST(DrmSessionManagerWatermark, PreservesNumericAndStringHandles)
+{
+	ContentSecurityManagerSessionId received;
+	uint32_t receivedStatus = 0;
+	std::string receivedSystem;
+	unsigned int calls = 0;
+	TestableDrmSessionManager manager(1, nullptr,
+		[&](const ContentSecurityManagerSessionId& id, uint32_t status,
+			const std::string& system)
+		{
+			received = id;
+			receivedStatus = status;
+			receivedSystem = system;
+			++calls;
+		});
+	const ContentSecurityManagerSessionId ids[] = {
+		123, 4294967295LL,
+		ContentSecurityManagerSessionId(std::string("123")),
+		ContentSecurityManagerSessionId(
+			std::string("123e4567-e89b-42d3-a456-426614174000"))
+	};
+	for (const auto& id : ids)
+	{
+		const auto previousCalls = calls;
+		manager.watermarkSessionHandlerWrapper(id, 7, "provider");
+		EXPECT_EQ(calls, previousCalls + 1);
+		EXPECT_EQ(received, id);
+		EXPECT_EQ(received.IsString(), id.IsString());
+		EXPECT_EQ(receivedStatus, 7u);
+		EXPECT_EQ(receivedSystem, "provider");
+	}
+}
+
+TEST(DrmSessionManagerWatermark, MissingCallbackRemainsNoOp)
+{
+	TestableDrmSessionManager manager(1, nullptr, nullptr);
+	EXPECT_NO_THROW(manager.watermarkSessionHandlerWrapper(123, 7, "provider"));
+	EXPECT_NO_THROW(manager.watermarkSessionHandlerWrapper(
+		ContentSecurityManagerSessionId(
+			std::string("123e4567-e89b-42d3-a456-426614174000")),
+		7, "provider"));
+}
 
 /**
  * @brief Test fixture for DrmSessionManager functionality
