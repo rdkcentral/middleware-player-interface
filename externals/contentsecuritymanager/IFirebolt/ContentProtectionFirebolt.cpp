@@ -621,8 +621,11 @@ bool ContentProtectionFirebolt::OpenDrmSession(std::string& clientId, std::strin
 				licenseRequest, initData);
 	if (drmSession)
 	{
-		MW_LOG_WARN("DRM session opened successfully with sessionId: '%s' with Response %s", drmSession->sessionId.c_str(), drmSession->openSessionResponse.c_str());
 		const ContentSecurityManagerSessionId returnedId(drmSession->sessionId);
+		MW_LOG_WARN("OpenDrmSession returned sessionId='%s' type=%s valid=%s",
+			returnedId.String().c_str(),
+			returnedId.IsString() ? "string" : "number",
+			returnedId.IsValid() ? "true" : "false");
 		if (returnedId.IsValid())
 		{
 			sessionId = returnedId;

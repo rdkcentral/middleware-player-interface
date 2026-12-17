@@ -233,11 +233,28 @@ bool SecManagerThunder::AcquireLicenseOpenOrUpdate( std::string clientId, std::s
 #endif
 					if (response["success"].Boolean())
 					{
+						const auto sessionIdValue = response["sessionId"];
+						using SessionIdJsonType =
+							decltype(sessionIdValue.Content());
+						const auto jsonType = sessionIdValue.Content();
+						const char* sessionIdType = "other";
+						if (jsonType == SessionIdJsonType::STRING)
+						{
+							sessionIdType = "string";
+						}
+						else if (jsonType == SessionIdJsonType::NUMBER)
+						{
+							sessionIdType = "number";
+						}
 						const auto sessionId = ContentSecurityManagerSessionId::FromJson(
-							response["sessionId"]);
+							sessionIdValue);
+						MW_LOG_INFO("SecManager %s sessionId='%s' JSON type=%s valid=%s",
+							apiName, sessionId.String().c_str(), sessionIdType,
+							sessionId.IsValid() ? "true" : "false");
 						if (!sessionId.IsValid())
 						{
-							MW_LOG_ERR("SecManager %s returned an invalid session ID", apiName);
+							MW_LOG_ERR("SecManager %s returned an invalid session ID "
+								"(JSON type: %s)", apiName, sessionIdType);
 							return false;
 						}
 						/*
