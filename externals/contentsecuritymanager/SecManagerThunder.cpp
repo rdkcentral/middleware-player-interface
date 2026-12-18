@@ -74,7 +74,8 @@ SecManagerThunder::SecManagerThunder() : mSecManagerObj(SECMANAGER_CALL_SIGN),
 		param["sessionId"] = 0;
 		MW_LOG_WARN("SecManager call closePlaybackSession to ensure no old sessions exist.");
 		bool rpcResult = mSecManagerObj.InvokeJSONRPC("closePlaybackSession", param, result);
-		if (result.HasLabel("success") && !result["success"].Boolean())
+		if (!rpcResult || !result.HasLabel("success") ||
+			!result["success"].Boolean())
 		{
 			JsonObject stringResult;
 			param["sessionId"] = "";
@@ -83,7 +84,8 @@ SecManagerThunder::SecManagerThunder() : mSecManagerObj(SECMANAGER_CALL_SIGN),
 			result = stringResult;
 		}
 
-		if (rpcResult && result["success"].Boolean())
+		if (rpcResult && result.HasLabel("success") &&
+			result["success"].Boolean())
 		{
 			MW_LOG_WARN("old SecManager sessions removed");
 		}

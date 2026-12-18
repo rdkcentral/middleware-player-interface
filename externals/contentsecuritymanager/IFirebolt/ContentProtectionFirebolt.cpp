@@ -22,7 +22,6 @@
 #include "_base64.h"
 #include "PlayerJsonObject.h"
 #include "PlayerLogManager.h"
-#include <charconv>
 #include "contentprotection.h"
 #include "fireboltaamp.h"
 #include "FireboltInterface.h"
@@ -151,14 +150,6 @@ void ContentProtectionFirebolt::HandleWatermarkEvent(const std::string& sessionI
 			if (!handle.IsValid())
 			{
 				return;
-			}
-			uint32_t numericHandle = 0;
-			const auto parsed = std::from_chars(sessionId.data(),
-				sessionId.data() + sessionId.size(), numericHandle);
-			if (parsed.ec == std::errc{} &&
-				parsed.ptr == sessionId.data() + sessionId.size())
-			{
-				handle = ContentSecurityManagerSessionId(numericHandle);
 			}
 			ContentSecurityManager::SendWatermarkSessionEvent_CB(handle, reasonCode, appId);
 		}
