@@ -30,10 +30,92 @@
 #include <atomic>
 #include <memory>
 #include <sstream>
+#include <cstdint>
+#include <string>
+#include <utility>
 
 #define CONTENT_SECURITY_MGR_INVALID_SESSION_ID (-1)
 
 class ContentSecurityManager;
+
+/**
+ * @brief Content-protection ID retaining its original JSON representation.
+ */
+class ContentSecurityManagerSessionId
+{
+public:
+	/** @brief Retain numeric IDs accepted by legacy callers. */
+	ContentSecurityManagerSessionId(int64_t value =
+		CONTENT_SECURITY_MGR_INVALID_SESSION_ID)
+		: mValue(std::to_string(value)), mNumber(value), mIsString(false) {}
+
+	/** @brief Preserve an opaque ID returned by a string-based API. */
+	explicit ContentSecurityManagerSessionId(std::string value)
+		: mValue(std::move(value)), mNumber(0), mIsString(true) {}
+
+	/** @brief Whether the backend supplied a string rather than a number. */
+	bool IsString() const { return mIsString; }
+	/** @brief Numeric value, for use only when IsString() is false. */
+	int64_t Number() const { return mNumber; }
+	/** @brief Lossless text representation for logging and string APIs. */
+	const std::string& String() const { return mValue; }
+	/** @brief Read either supported JSON type without coercing other types. */
+	template<typename JsonValue>
+	static ContentSecurityManagerSessionId FromJson(const JsonValue& value)
+	{
+		using JsonType = typename JsonValue::type;
+		if (value.Content() == JsonType::STRING)
+		{
+			return ContentSecurityManagerSessionId(value.String());
+		}
+		if (value.Content() == JsonType::NUMBER)
+		{
+			return ContentSecurityManagerSessionId(value.Number());
+		}
+		return ContentSecurityManagerSessionId();
+	}
+	/** @brief Write the original JSON type without numeric string guessing. */
+	template<typename JsonValue>
+	void ToJson(JsonValue& value) const
+	{
+		if (mIsString)
+		{
+			value = mValue;
+		}
+		else
+		{
+			value = mNumber;
+		}
+	}
+	/** @brief Reject individual-session values reserved for invalid/close-all. */
+	bool IsValid() const
+	{
+		return mIsString ? (!mValue.empty() && mValue != "0" &&
+			mValue.front() != '-') : mNumber > 0;
+	}
+	/** @brief Keep numeric and string IDs distinct in the ownership registry. */
+	bool operator<(const ContentSecurityManagerSessionId& other) const
+	{
+		return mIsString != other.mIsString ? mIsString < other.mIsString :
+			mValue < other.mValue;
+	}
+	/** @brief Compare both the ID and its protocol representation. */
+	bool operator==(const ContentSecurityManagerSessionId& other) const
+	{
+		return mIsString == other.mIsString && mValue == other.mValue;
+	}
+	/** @brief Format an ID without changing its protocol representation. */
+	friend std::ostream& operator<<(std::ostream& stream,
+		const ContentSecurityManagerSessionId& value)
+	{
+		return stream << value.String();
+	}
+
+private:
+	std::string mValue;
+	int64_t mNumber;
+	bool mIsString;
+};
 
 /**
  * @brief Represents an player sec manager session, 
@@ -52,9 +134,9 @@ private:
 	class SessionManager
 	{
 		private:
-		int64_t mID;	//set once undermutex in constructor
+		ContentSecurityManagerSessionId mID;	//set once undermutex in constructor
 		std::atomic<std::size_t> mInputSummaryHash;	//can be changed by setInputSummaryHash
-		SessionManager(int64_t sessionID, std::size_t inputSummaryHash);
+		SessionManager(ContentSecurityManagerSessionId sessionID, std::size_t inputSummaryHash);
 
 		public:
 		/**
@@ -62,9 +144,9 @@ private:
 		 * @brief
 		 * Get a shared pointer to an object corresponding to the sessionID, creating a new one if required
 		*/
-		static std::shared_ptr<ContentSecurityManagerSession::SessionManager> getInstance(int64_t sessionID, std::size_t inputSummaryHash);
+		static std::shared_ptr<ContentSecurityManagerSession::SessionManager> getInstance(const ContentSecurityManagerSessionId& sessionID, std::size_t inputSummaryHash);
 
-		int64_t getID(){return mID;}
+		ContentSecurityManagerSessionId getID(){return mID;}
 		std::size_t getInputSummaryHash(){return mInputSummaryHash.load();}
 		void setInputSummaryHash(std::size_t inputSummaryHash);
 
@@ -83,7 +165,7 @@ public:
 	* this is only intended to be used in ContentSecurityManager::acquireLicence()
 	* it is the responsibility of ContentSecurityManager::acquireLicence() to ensure sessionID is valid
 	*/
-	ContentSecurityManagerSession(int64_t sessionID, std::size_t inputSummaryHash);
+	ContentSecurityManagerSession(const ContentSecurityManagerSessionId& sessionID, std::size_t inputSummaryHash);
 
 	/**
  	* @brief constructor for an invalid object*/
@@ -116,7 +198,7 @@ public:
 	 * the ContentSecurityManagerSession on which this method is called
 	 * otherwise the session may be closed before the ID can be used
 	 */
-	int64_t getSessionID(void) const;
+	ContentSecurityManagerSessionId getSessionID(void) const;
 	std::size_t getInputSummaryHash();
 
 	bool isSessionValid(void) const
@@ -135,7 +217,7 @@ public:
 		std::stringstream ss;
 		ss<<"Session ";
 		auto id = getSessionID();	//ID retrieved under mutex
-		if(id != CONTENT_SECURITY_MGR_INVALID_SESSION_ID)
+		if(id.IsValid())
 		{
 			ss<<id<<" valid";
 		}

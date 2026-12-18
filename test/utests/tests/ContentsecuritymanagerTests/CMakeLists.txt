@@ -76,4 +76,12 @@ endif()
 
 target_link_libraries(${EXEC_NAME} fakes -pthread ${GLIB_LINK_LIBRARIES} ${OS_LD_FLAGS} ${GMOCK_LINK_LIBRARIES} ${GTEST_LINK_LIBRARIES})
 
+pkg_check_modules(SESSION_ID_WPE QUIET IMPORTED_TARGET WPEFrameworkCore)
+if (SESSION_ID_WPE_FOUND)
+	target_link_libraries(${EXEC_NAME} PkgConfig::SESSION_ID_WPE)
+	target_compile_definitions(${EXEC_NAME} PRIVATE SESSION_ID_WPE_JSON)
+else()
+	message(STATUS "WPEFrameworkCore unavailable: session ID JSON tests will skip")
+endif()
+
 player_utest_run_add(${EXEC_NAME})

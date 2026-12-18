@@ -24,7 +24,7 @@
 
 #include "ContentSecurityManagerSession.h"
 
-std::shared_ptr<ContentSecurityManagerSession::SessionManager> ContentSecurityManagerSession::SessionManager::getInstance(int64_t sessionID, std::size_t inputSummaryHash)
+std::shared_ptr<ContentSecurityManagerSession::SessionManager> ContentSecurityManagerSession::SessionManager::getInstance(const ContentSecurityManagerSessionId& sessionID, std::size_t inputSummaryHash)
 {
 	std::shared_ptr<SessionManager> returnValue = nullptr;
 	return returnValue;
@@ -38,13 +38,13 @@ void ContentSecurityManagerSession::SessionManager::setInputSummaryHash(std::siz
 }
 
 
-ContentSecurityManagerSession::SessionManager::SessionManager(int64_t sessionID, std::size_t inputSummaryHash)
+ContentSecurityManagerSession::SessionManager::SessionManager(ContentSecurityManagerSessionId sessionID, std::size_t inputSummaryHash)
 {};
 
-ContentSecurityManagerSession::ContentSecurityManagerSession(int64_t sessionID, std::size_t inputSummaryHash)
+ContentSecurityManagerSession::ContentSecurityManagerSession(const ContentSecurityManagerSessionId& sessionID, std::size_t inputSummaryHash)
 {};
 
-int64_t ContentSecurityManagerSession::getSessionID(void) const
+ContentSecurityManagerSessionId ContentSecurityManagerSession::getSessionID(void) const
 {
 	int64_t ID = CONTENT_SECURITY_MGR_INVALID_SESSION_ID;
 	return ID;

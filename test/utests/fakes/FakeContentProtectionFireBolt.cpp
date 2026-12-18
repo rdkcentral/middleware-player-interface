@@ -48,16 +48,16 @@ bool ContentProtectionFirebolt::AcquireLicenseOpenOrUpdate(
     return true;
 }
 
-void ContentProtectionFirebolt::CloseDrmSession(int64_t) {}
-bool ContentProtectionFirebolt::SetDrmSessionState(int64_t, bool) { return true; }
-bool ContentProtectionFirebolt::SetPlaybackPosition(int64_t, float, int32_t) { return true; }
-void ContentProtectionFirebolt::ShowWatermark(bool, int64_t) {}
-bool ContentProtectionFirebolt::OpenDrmSession(std::string& clientId, std::string appId, std::string keySystem, std::string licenseRequest, std::string initData, int64_t &sessionId, int32_t &errorCode, std::string &response)
+void ContentProtectionFirebolt::CloseDrmSession(const ContentSecurityManagerSessionId&) {}
+bool ContentProtectionFirebolt::SetDrmSessionState(const ContentSecurityManagerSessionId&, bool) { return true; }
+bool ContentProtectionFirebolt::SetPlaybackPosition(const ContentSecurityManagerSessionId&, float, int32_t) { return true; }
+void ContentProtectionFirebolt::ShowWatermark(bool, const ContentSecurityManagerSessionId&) {}
+bool ContentProtectionFirebolt::OpenDrmSession(std::string& clientId, std::string appId, std::string keySystem, std::string licenseRequest, std::string initData, ContentSecurityManagerSessionId &sessionId, int32_t &errorCode, std::string &response)
 {
     response = "{\"license\":\"RkFLRV9MSUNFTlNF\"}"; // base64 for "FAKE_LICENSE"
     return true;
 }
-bool ContentProtectionFirebolt::UpdateDrmSession(int64_t sessionId, int32_t &errorCode, std::string licenseRequest, std::string initData, std::string &response)
+bool ContentProtectionFirebolt::UpdateDrmSession(const ContentSecurityManagerSessionId& sessionId, int32_t &errorCode, std::string licenseRequest, std::string initData, std::string &response)
 {
     response = "{\"license\":\"RkFLRV9MSUNFTlNF\"}";
     return true;
