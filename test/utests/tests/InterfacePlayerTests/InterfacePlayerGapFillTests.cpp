@@ -1084,6 +1084,58 @@ TEST_F(InterfacePlayerGapFillTests, SetPlayBackRate_OnlyVideoSource)
 	mPlayerContext->stream[eGST_MEDIATYPE_VIDEO].source = nullptr;
 }
 
+/* Elements handed to the SoC layer must be referenced for the duration of the call,
+ * so a concurrent TearDownStream cannot free them underneath it. */
+TEST_F(InterfacePlayerGapFillTests, SetPlayBackRate_HoldsRefsOnSnapshotDuringSocCall)
+{
+	class RecordingSocInterface : public GapFillSocInterface
+	{
+	public:
+		std::vector<GstElement*> seenSources;
+		GstElement *seenVideoDec = nullptr;
+		GstElement *seenAudioDec = nullptr;
+		bool SetPlaybackRate(const std::vector<GstElement*>& sources, GstElement *pipeline, double rate, GstElement *video_dec, GstElement *audio_dec) override
+		{
+			seenSources = sources;
+			seenVideoDec = video_dec;
+			seenAudioDec = audio_dec;
+			return true;
+		}
+	};
+	GstElement vsrc{}, asrc{}, ssrc{}, vdec{}, adec{};
+	mPlayerContext->stream[eGST_MEDIATYPE_VIDEO].source = &vsrc;
+	mPlayerContext->stream[eGST_MEDIATYPE_AUDIO].source = &asrc;
+	mPlayerContext->stream[eGST_MEDIATYPE_SUBTITLE].source = &ssrc;
+	mPlayerContext->video_dec = &vdec;
+	mPlayerContext->audio_dec = &adec;
+	auto soc = std::make_shared<RecordingSocInterface>();
+	mInterfacePrivatePlayer->socInterface = soc;
+
+	for (GstElement *e : {&vsrc, &asrc, &vdec, &adec})
+	{
+		EXPECT_CALL(*g_mockGStreamer, gst_object_ref(e)).Times(1).WillOnce(Return(e));
+		EXPECT_CALL(*g_mockGStreamer, gst_object_unref(e)).Times(1);
+	}
+	EXPECT_CALL(*g_mockGStreamer, gst_object_ref(&ssrc)).Times(0);
+	bool unrefBeforeCall = false;
+	ON_CALL(*g_mockGStreamer, gst_object_unref(_)).WillByDefault([&](gpointer) {
+		if (soc->seenSources.empty()) unrefBeforeCall = true;
+	});
+
+	EXPECT_TRUE(mInterfaceGstPlayer->SetPlayBackRate(4.0));
+
+	EXPECT_FALSE(unrefBeforeCall);
+	EXPECT_EQ(soc->seenSources, (std::vector<GstElement*>{&vsrc, &asrc}));
+	EXPECT_EQ(soc->seenVideoDec, &vdec);
+	EXPECT_EQ(soc->seenAudioDec, &adec);
+
+	mPlayerContext->stream[eGST_MEDIATYPE_VIDEO].source = nullptr;
+	mPlayerContext->stream[eGST_MEDIATYPE_AUDIO].source = nullptr;
+	mPlayerContext->stream[eGST_MEDIATYPE_SUBTITLE].source = nullptr;
+	mPlayerContext->video_dec = nullptr;
+	mPlayerContext->audio_dec = nullptr;
+}
+
 /* ------------------------------------------------------------------------- */
 /* SetAudioVolume / SetVolumeOrMuteUnMute                                    */
 /* ------------------------------------------------------------------------- */
