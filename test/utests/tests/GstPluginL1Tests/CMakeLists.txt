@@ -35,11 +35,13 @@ include_directories(${GLIB_INCLUDE_DIRS})
 include_directories(${GSTREAMER_INCLUDE_DIRS})
 include_directories(${GSTREAMERBASE_INCLUDE_DIRS})
 
-set(TEST_SOURCES GstPluginL1Tests.cpp)
+set(TEST_SOURCES GstPluginL1Tests.cpp
+	GstDrmEarlyCapsTests.cpp)
 
 set(PLUGIN_SOURCES
 	${PLAYER_ROOT}/gst-plugins/gst_subtec/gstvipertransform.cpp
-	${PLAYER_ROOT}/gst-plugins/gst_subtec/gstsubtecmp4transform.cpp)
+	${PLAYER_ROOT}/gst-plugins/gst_subtec/gstsubtecmp4transform.cpp
+	${PLAYER_ROOT}/gst-plugins/drm/gst/gstdrmearlycaps.cpp)
 
 add_executable(${EXEC_NAME}
                ${TEST_SOURCES}

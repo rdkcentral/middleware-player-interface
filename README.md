@@ -472,6 +472,13 @@ Runtime behavior is driven by three mechanisms:
 | `USE_THUNDER_R4` | Selects Thunder R4 API (WPEFrameworkCOM) instead of the default R3 path (WPEFrameworkProtocols). Controlled via Yocto distro features `wpe_r4_4` or `wpe_r4`. | `cmake/FindWPEFramework.cmake`, `player-interface_git.bb` |
 | `ENABLE_RDKPERF` | Default `OFF`. Enables RDKPerf scope timing (`PI_PROFILE_SCOPE`) in `libplayergstinterface` and, when SecClient/SecManager/Firebolt is enabled, `libplayerfbinterface`. Configuration fails with a clear error if `rdk_perf.h` or `librdkperf` is not found. See [RDKPerf Profiling](#rdkperf-profiling). | `CMakeLists.txt`, `externals/CMakeLists.txt` |
 
+Runtime environment variables:
+
+| Variable | Description |
+|---|---|
+| `PLAYER_RIALTO_EARLY_CAPS` | Default off. When `1` or `true` and the player runs in Rialto mode, the DRM decryptor pushes its pending caps downstream before the blocking `createDrmSession()` call on `GST_EVENT_PROTECTION`, so the Rialto sink attaches the source and opens the decoder while the licence is fetched. Buffers still wait for the key. Logs `early caps before DRM session pushed` or `skipped` (src pad not linked yet or no caps). |
+| `PLAYER_RDKPERF_ALWAYS` | See [RDKPerf Profiling](#rdkperf-profiling). |
+
 ### RDKPerf Profiling
 
 When built with `-DENABLE_RDKPERF=ON`:
