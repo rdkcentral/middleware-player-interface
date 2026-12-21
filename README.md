@@ -154,6 +154,7 @@ graph TD
   - `std::mutex mSourceSetupMutex` + `std::condition_variable mSourceSetupCV` — coordinates source setup completion.
   - `std::mutex mMutex` on `InterfacePlayerRDK` — acquired only by `Stop()` to serialize teardown.
   - `GstPlayerPriv::volumeMuteMutex` — protects audio volume and mute state.
+  - File-local `gDecoderElementsMutex` (InterfacePlayerRDK.cpp) — guards `video_dec`/`audio_dec` pointer swaps (bus sync handler, `TearDownStream`) and snapshots (`SetPlayBackRate`); held only for the swap/ref, never across GStreamer calls.
   - `PlayerScheduler::mQMutex` + `mQCond` — protects the task queue.
   - `GstHandlerControl` — provides a reference-counted enable/disable gate that allows pending callbacks to complete before the pipeline is destroyed.
 - **Async / Event Dispatch**: First-frame and EOS notifications are queued as `PlayerAsyncTaskObj` items on `PlayerScheduler` via `ScheduleTask`, moving them off the GStreamer streaming thread. Periodic progress runs on a GLib timeout (`ProgressCallbackOnTimeout`), and bus messages arrive through the GLib bus watch. GStreamer-registered callbacks are guarded by `GstHandlerControl` scope-helpers so they exit cleanly if the pipeline has been disabled.

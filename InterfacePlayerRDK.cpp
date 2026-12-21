@@ -1585,6 +1585,31 @@ static GstStateChangeReturn SetStateWithWarnings(GstElement *element, GstState t
 }
 
 
+/**
+ * @brief Guards video_dec/audio_dec pointer swaps (bus_sync_handler, TearDownStream) and snapshots (SetPlayBackRate).
+ *        File-local to avoid changing GstPlayerPriv layout. Held only for pointer swap/ref, never across GStreamer
+ *        calls or other locks, so sharing it across player instances is contention-free in practice and deadlock-free.
+ */
+static std::mutex gDecoderElementsMutex;
+
+/**
+ * @brief Detach a decoder pointer under gDecoderElementsMutex, then drop its reference outside the lock,
+ *        so a concurrent snapshot (e.g. SetPlayBackRate) never refs an element whose last ref is being released.
+ */
+static void ReleaseDecoderElement(GstElement *&decoderSlot)
+{
+	GstElement *decoder = nullptr;
+	{
+		std::lock_guard<std::mutex> decoderLock(gDecoderElementsMutex);
+		decoder = decoderSlot;
+		decoderSlot = nullptr;
+	}
+	if (decoder)
+	{
+		g_object_unref(decoder);
+	}
+}
+
 void InterfacePlayerRDK::TearDownStream(int type)
 {
 	PI_PLAYER_PROFILE_SCOPE("stream_teardown");
@@ -1681,12 +1706,12 @@ void InterfacePlayerRDK::TearDownStream(int type)
 	pthread_mutex_unlock(&stream->sourceLock);
 	if (mediaType == eGST_MEDIATYPE_VIDEO)
 	{
-		g_clear_object(&interfacePlayerPriv->gstPrivateContext->video_dec);
+		ReleaseDecoderElement(interfacePlayerPriv->gstPrivateContext->video_dec);
 		g_clear_object(&interfacePlayerPriv->gstPrivateContext->video_sink);
 	}
 	else if (mediaType == eGST_MEDIATYPE_AUDIO)
 	{
-		g_clear_object(&interfacePlayerPriv->gstPrivateContext->audio_dec);
+		ReleaseDecoderElement(interfacePlayerPriv->gstPrivateContext->audio_dec);
 		g_clear_object(&interfacePlayerPriv->gstPrivateContext->audio_sink);
 	}
 	else if (mediaType == eGST_MEDIATYPE_SUBTITLE)
@@ -5240,16 +5265,55 @@ bool InterfacePlayerRDK::SetPlayBackRate(double rate)
 {
 	bool ret = false;
 	PI_PLAYER_PROFILE_SCOPE("player_set_playback_rate");
+	GstPlayerPriv *privContext = interfacePlayerPriv->gstPrivateContext;
 	std::vector<GstElement*> sources;
+	GstElement *videoDec = nullptr;
+	GstElement *audioDec = nullptr;
 	MW_LOG_TRACE("InterfacePlayerRDK: gst_event_new_instant_rate_change: %f ...V6", rate);
+	/* Snapshot under the owning locks and hold a reference on each element, so a concurrent
+	 * TearDownStream cannot free them while the SoC layer is using them. Elements already
+	 * torn down are NULL at snapshot time and are dropped. */
 	for (int iTrack = 0; iTrack < GST_TRACK_COUNT; iTrack++)
 	{
-		if (iTrack != static_cast<int>(eGST_MEDIATYPE_SUBTITLE) && interfacePlayerPriv->gstPrivateContext->stream[iTrack].source != nullptr)
+		if (iTrack == static_cast<int>(eGST_MEDIATYPE_SUBTITLE))
 		{
-			sources.push_back(interfacePlayerPriv->gstPrivateContext->stream[iTrack].source);
+			continue;
+		}
+		gst_media_stream *stream = &privContext->stream[iTrack];
+		pthread_mutex_lock(&stream->sourceLock);
+		if (stream->source != nullptr)
+		{
+			gst_object_ref(stream->source);
+			sources.push_back(stream->source);
+		}
+		pthread_mutex_unlock(&stream->sourceLock);
+	}
+	{
+		std::lock_guard<std::mutex> decoderLock(gDecoderElementsMutex);
+		if (privContext->video_dec)
+		{
+			videoDec = privContext->video_dec;
+			gst_object_ref(videoDec);
+		}
+		if (privContext->audio_dec)
+		{
+			audioDec = privContext->audio_dec;
+			gst_object_ref(audioDec);
 		}
 	}
-	ret = interfacePlayerPriv->socInterface->SetPlaybackRate(sources, interfacePlayerPriv->gstPrivateContext->pipeline, rate, interfacePlayerPriv->gstPrivateContext->video_dec,interfacePlayerPriv->gstPrivateContext->audio_dec);
+	ret = interfacePlayerPriv->socInterface->SetPlaybackRate(sources, privContext->pipeline, rate, videoDec, audioDec);
+	for (GstElement *source : sources)
+	{
+		gst_object_unref(source);
+	}
+	if (videoDec)
+	{
+		gst_object_unref(videoDec);
+	}
+	if (audioDec)
+	{
+		gst_object_unref(audioDec);
+	}
 	return ret;
 }
 
@@ -5664,7 +5728,10 @@ static GstBusSyncReply bus_sync_handler(GstBus * bus, GstMessage * msg, Interfac
 				{
 					if (GstPlayer_isVideoDecoder(GST_OBJECT_NAME(msg->src), pInterfacePlayerRDK))
 					{ // video
-						gst_object_replace((GstObject **)&privatePlayer->gstPrivateContext->video_dec, msg->src);
+						{
+							std::lock_guard<std::mutex> decoderLock(gDecoderElementsMutex);
+							gst_object_replace((GstObject **)&privatePlayer->gstPrivateContext->video_dec, msg->src);
+						}
 						type_check_instance("bus_sync_handle: video_dec ", privatePlayer->gstPrivateContext->video_dec);
 						privatePlayer->socInterface->DiscoverVideoDecoderProperties(
 							privatePlayer->gstPrivateContext->video_dec);
@@ -5674,7 +5741,10 @@ static GstBusSyncReply bus_sync_handler(GstBus * bus, GstMessage * msg, Interfac
 					}
 					else
 					{ // audio
-						gst_object_replace((GstObject **)&privatePlayer->gstPrivateContext->audio_dec, msg->src);
+						{
+							std::lock_guard<std::mutex> decoderLock(gDecoderElementsMutex);
+							gst_object_replace((GstObject **)&privatePlayer->gstPrivateContext->audio_dec, msg->src);
+						}
 						type_check_instance("bus_sync_handle: audio_dec ", privatePlayer->gstPrivateContext->audio_dec);
 
 						if(privatePlayer->socInterface->HasFirstAudioFrameCallback())
