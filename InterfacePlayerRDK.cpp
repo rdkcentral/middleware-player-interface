@@ -247,17 +247,36 @@ trickTeardown(false), mFirstFrameRequired(false), mResumeInjector(false), Pipeli
 /* InterfacePlayerRDK destructor*/
 InterfacePlayerRDK::~InterfacePlayerRDK()
 {
-	GstPlayerPriv *gstPrivateContext = interfacePlayerPriv->gstPrivateContext;
-	InvalidatePlayerTimers(*gstPrivateContext->timerContext, true);
-	TimerRemove(gstPrivateContext->periodicProgressCallbackIdleTaskId, "periodicProgressCallbackIdleTaskId");
-	TimerRemove(gstPrivateContext->bufferingTimeoutTimerId, "bufferingTimeoutTimerId");
-	TimerRemove(gstPrivateContext->ptsCheckForEosOnUnderflowIdleTaskId, "ptsCheckForEosOnUnderflowIdleTaskId");
-	interfacePlayerPriv->gstPrivateContext->callbackControl.disable();
-	DisconnectSignals();
-	RemoveProbes();
-	CancelPendingCallbacks();
-	interfacePlayerPriv->gstPrivateContext->StopConfigureToFirstFrameProfile();
-	DestroyPipeline();
+	{
+		// Serialize with an in-flight Stop(), which tears down the same pipeline and handler state
+		std::lock_guard<std::mutex> lock(mMutex);
+		GstPlayerPriv *gstPrivateContext = interfacePlayerPriv->gstPrivateContext;
+		InvalidatePlayerTimers(*gstPrivateContext->timerContext, true);
+
+		// Make bus, buffering timeout and signal handlers return straight away from now on
+		{
+			std::lock_guard<std::mutex> bufferingLock(gstPrivateContext->bufferingTimeoutMutex);
+			gstPrivateContext->bufferingTimeoutControl.disable();
+		}
+		gstPrivateContext->syncControl.disable();
+		gstPrivateContext->aSyncControl.disable();
+		gstPrivateContext->callbackControl.disable();
+
+		TimerRemove(gstPrivateContext->periodicProgressCallbackIdleTaskId, "periodicProgressCallbackIdleTaskId");
+		TimerRemove(gstPrivateContext->bufferingTimeoutTimerId, "bufferingTimeoutTimerId");
+		TimerRemove(gstPrivateContext->ptsCheckForEosOnUnderflowIdleTaskId, "ptsCheckForEosOnUnderflowIdleTaskId");
+
+		// Wait for handlers already running on GStreamer/GLib threads before freeing the state they use
+		gstPrivateContext->syncControl.waitForDone(50, "bus_sync_handler");
+		gstPrivateContext->aSyncControl.waitForDone(50, "bus_message");
+		gstPrivateContext->bufferingTimeoutControl.waitForDone(50, "buffering_timeout");
+		DisconnectSignals();
+		gstPrivateContext->callbackControl.waitForDone(100, "callback handler");
+		RemoveProbes();
+		CancelPendingCallbacks();
+		gstPrivateContext->StopConfigureToFirstFrameProfile();
+		DestroyPipeline();
+	}
 	/* safe delete configuration parameter */
 	MW_SAFE_DELETE(m_gstConfigParam);
 	for (int i = 0; i < GST_TRACK_COUNT; i++)
@@ -1817,7 +1836,7 @@ void InterfacePlayerRDK::Stop(bool keepLastFrame)
 	interfacePlayerPriv->gstPrivateContext->bufferingTimeoutControl.waitForDone(50, "buffering_timeout");
 	interfacePlayerPriv->gstPrivateContext->callbackControl.disable();
 	DisconnectSignals();
-	interfacePlayerPriv->gstPrivateContext->aSyncControl.waitForDone(100, "callback handler");
+	interfacePlayerPriv->gstPrivateContext->callbackControl.waitForDone(100, "callback handler");
 
 	// Remove probes before setting the pipeline to NULL
 	RemoveProbes();
@@ -5414,8 +5433,11 @@ static gboolean buffering_timeout(InterfacePlayerRDK *pInterfacePlayerRDK, std::
 			privatePlayer->gstPrivateContext->bufferingTimeoutTimerId = GST_TASK_ID_INVALID;
 		}
 
+		// The callout runs after the timer lock is released; keep it counted by bufferingTimeoutControl
+		// while it accesses privatePlayer so that Stop()/destruction waitForDone() covers it
+		auto bufferingScope = std::make_shared<GstHandlerControl::ScopeHelper>(std::move(scopeHelper));
 		callout = [bufferingTimeoutCb = pInterfacePlayerRDK->OnBuffering_timeoutCb, socInterface = privatePlayer->socInterface,
-				   privatePlayer, pipeline, targetState, profileActive, queuedFrames, bufferingTimeoutCnt, isBufferingTimeoutConditionMet, isPlayerReady]()
+				   privatePlayer, pipeline, targetState, profileActive, queuedFrames, bufferingTimeoutCnt, isBufferingTimeoutConditionMet, isPlayerReady, bufferingScope]()
 		{
 			bool isRateCorrectionDefaultOnPlaying = false;
 			if (isPlayerReady)
@@ -5445,6 +5467,8 @@ static gboolean buffering_timeout(InterfacePlayerRDK *pInterfacePlayerRDK, std::
 					privatePlayer->gstPrivateContext->buffering_in_progress = false;
 				}
 			}
+			// No further player access; release before calling the application, which may call Stop()
+			*bufferingScope = GstHandlerControl::ScopeHelper();
 			if (bufferingTimeoutCb)
 			{
 				bufferingTimeoutCb(isBufferingTimeoutConditionMet, isRateCorrectionDefaultOnPlaying, isPlayerReady);
