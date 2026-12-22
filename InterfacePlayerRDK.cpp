@@ -5308,6 +5308,11 @@ bool InterfacePlayerRDK::SetPlayBackRate(double rate)
 	std::vector<GstElement*> sources;
 	GstElement *videoDec = nullptr;
 	GstElement *audioDec = nullptr;
+	GstElement *pipeline = privContext->pipeline;
+	if (pipeline)
+	{
+		gst_object_ref(pipeline);
+	}
 	MW_LOG_TRACE("InterfacePlayerRDK: gst_event_new_instant_rate_change: %f ...V6", rate);
 	/* Snapshot under the owning locks and hold a reference on each element, so a concurrent
 	 * TearDownStream cannot free them while the SoC layer is using them. Elements already
@@ -5340,7 +5345,11 @@ bool InterfacePlayerRDK::SetPlayBackRate(double rate)
 			gst_object_ref(audioDec);
 		}
 	}
-	ret = interfacePlayerPriv->socInterface->SetPlaybackRate(sources, privContext->pipeline, rate, videoDec, audioDec);
+	ret = interfacePlayerPriv->socInterface->SetPlaybackRate(sources, pipeline, rate, videoDec, audioDec);
+	if (pipeline)
+	{
+		gst_object_unref(pipeline);
+	}
 	for (GstElement *source : sources)
 	{
 		gst_object_unref(source);

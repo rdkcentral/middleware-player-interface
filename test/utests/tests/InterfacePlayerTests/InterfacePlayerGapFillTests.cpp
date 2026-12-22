@@ -1094,15 +1094,18 @@ TEST_F(InterfacePlayerGapFillTests, SetPlayBackRate_HoldsRefsOnSnapshotDuringSoc
 		std::vector<GstElement*> seenSources;
 		GstElement *seenVideoDec = nullptr;
 		GstElement *seenAudioDec = nullptr;
+		GstElement *seenPipeline = nullptr;
 		bool SetPlaybackRate(const std::vector<GstElement*>& sources, GstElement *pipeline, double rate, GstElement *video_dec, GstElement *audio_dec) override
 		{
 			seenSources = sources;
 			seenVideoDec = video_dec;
 			seenAudioDec = audio_dec;
+			seenPipeline = pipeline;
 			return true;
 		}
 	};
-	GstElement vsrc{}, asrc{}, ssrc{}, vdec{}, adec{};
+	GstElement vsrc{}, asrc{}, ssrc{}, vdec{}, adec{}, pipe{};
+	mPlayerContext->pipeline = &pipe;
 	mPlayerContext->stream[eGST_MEDIATYPE_VIDEO].source = &vsrc;
 	mPlayerContext->stream[eGST_MEDIATYPE_AUDIO].source = &asrc;
 	mPlayerContext->stream[eGST_MEDIATYPE_SUBTITLE].source = &ssrc;
@@ -1111,7 +1114,7 @@ TEST_F(InterfacePlayerGapFillTests, SetPlayBackRate_HoldsRefsOnSnapshotDuringSoc
 	auto soc = std::make_shared<RecordingSocInterface>();
 	mInterfacePrivatePlayer->socInterface = soc;
 
-	for (GstElement *e : {&vsrc, &asrc, &vdec, &adec})
+	for (GstElement *e : {&vsrc, &asrc, &vdec, &adec, &pipe})
 	{
 		EXPECT_CALL(*g_mockGStreamer, gst_object_ref(e)).Times(1).WillOnce(Return(e));
 		EXPECT_CALL(*g_mockGStreamer, gst_object_unref(e)).Times(1);
@@ -1128,7 +1131,9 @@ TEST_F(InterfacePlayerGapFillTests, SetPlayBackRate_HoldsRefsOnSnapshotDuringSoc
 	EXPECT_EQ(soc->seenSources, (std::vector<GstElement*>{&vsrc, &asrc}));
 	EXPECT_EQ(soc->seenVideoDec, &vdec);
 	EXPECT_EQ(soc->seenAudioDec, &adec);
+	EXPECT_EQ(soc->seenPipeline, &pipe);
 
+	mPlayerContext->pipeline = nullptr;
 	mPlayerContext->stream[eGST_MEDIATYPE_VIDEO].source = nullptr;
 	mPlayerContext->stream[eGST_MEDIATYPE_AUDIO].source = nullptr;
 	mPlayerContext->stream[eGST_MEDIATYPE_SUBTITLE].source = nullptr;
