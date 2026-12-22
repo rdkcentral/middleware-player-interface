@@ -1676,7 +1676,7 @@ void InterfacePlayerRDK::TearDownStream(int type)
 		}
 		g_clear_object(&stream->sinkbin);
 		g_clear_object(&stream->source);
-		stream->sourceConfigured = false;
+		setSourceConfigured(this, stream, false);
 	}
 	pthread_mutex_unlock(&stream->sourceLock);
 	if (mediaType == eGST_MEDIATYPE_VIDEO)
@@ -2246,6 +2246,20 @@ static void gst_enough_data(GstElement *source, void *_this)
 		MW_LOG_ERR( "enough-data: null InterfacePlayerRDK instance, source=%p", (void*)source);
 	}
 }
+
+/**
+ * @brief Update source setup state under mSourceSetupMutex and wake any WaitForSourceSetup() waiters.
+ * Lock order: sourceLock -> mSourceSetupMutex. Callers must not hold mSourceSetupMutex.
+ */
+static void setSourceConfigured(InterfacePlayerRDK* player, gst_media_stream* stream, bool configured)
+{
+	{
+		std::lock_guard<std::mutex> lock(player->mSourceSetupMutex);
+		stream->sourceConfigured = configured;
+	}
+	player->mSourceSetupCV.notify_all();
+}
+
 void InterfacePlayerRDK::InitializeSourceForPlayer(void *PlayerInstance, void * source, int type)
 {
 	InterfacePlayerRDK* _this = (InterfacePlayerRDK*)PlayerInstance;
@@ -2318,7 +2332,7 @@ void InterfacePlayerRDK::InitializeSourceForPlayer(void *PlayerInstance, void * 
 		MW_LOG_WARN("Caps could not be established for source[type:%d], enabling typefind", mediaType);
 		g_object_set(source, "typefind", TRUE, NULL);
 	}
-	stream->sourceConfigured = true;
+	setSourceConfigured(_this, stream, true);
 }
 
 static GstPadProbeReturn InterfacePlayerRDK_DemuxPadProbeCallback(GstPad * pad, GstPadProbeInfo * info, void* _this)
@@ -2451,7 +2465,7 @@ static void gstInitializeSource(void *_this, GObject *source, int iMediaType = e
 	gst_media_stream *stream = &privatePlayer->gstPrivateContext->stream[mediaType];
 
 	pInterfacePlayerRDK->InitializeSourceForPlayer(pInterfacePlayerRDK,source, (int)mediaType);
-	stream->sourceConfigured = true;
+	setSourceConfigured(pInterfacePlayerRDK, stream, true);
 }
 /**
  * @brief Callback when source is added by playbin
@@ -2497,7 +2511,6 @@ static void gst_found_source(GObject * object, GObject * orig, GParamSpec * pspe
 			return;
 		}
 		gstInitializeSource(pInterfacePlayerRDK, G_OBJECT(stream->source), mediaType);
-		pInterfacePlayerRDK->mSourceSetupCV.notify_all();
 	}
 }
 
@@ -2794,7 +2807,7 @@ int InterfacePlayerRDK::SetupStream(int streamId,  void *playerInstance, std::st
 				{
 					MW_LOG_ERR("Failed to create subtitle appsrc");
 					g_clear_object(&stream->sinkbin);
-					stream->sourceConfigured = false;
+					setSourceConfigured(this, stream, false);
 					return -1;
 				}
 				stream->source = GST_ELEMENT(gst_object_ref_sink(appsrc));
@@ -2815,7 +2828,7 @@ int InterfacePlayerRDK::SetupStream(int streamId,  void *playerInstance, std::st
 					}
 					g_clear_object(&stream->sinkbin);
 					g_clear_object(&stream->source);
-					stream->sourceConfigured = false;
+					setSourceConfigured(this, stream, false);
 					return -1;
 				}
 
@@ -2835,7 +2848,7 @@ int InterfacePlayerRDK::SetupStream(int streamId,  void *playerInstance, std::st
 					}
 					g_clear_object(&stream->sinkbin);
 					g_clear_object(&stream->source);
-					stream->sourceConfigured = false;
+					setSourceConfigured(this, stream, false);
 					return -1;
 				}
 				interfacePlayerPriv->gstPrivateContext->subtitle_sink = GST_ELEMENT(gst_object_ref_sink(textsink));
@@ -3555,48 +3568,30 @@ unsigned long InterfacePlayerRDK::GetCCDecoderHandle()
  */
 bool InterfacePlayerRDK::WaitForSourceSetup(int mediaType)
 {
-	bool ret = false;
 	GstMediaType type = static_cast<GstMediaType>(mediaType);
 	gst_media_stream* stream = &interfacePlayerPriv->gstPrivateContext->stream[type];
-	int timeRemaining = DEFAULT_TIMEOUT_FOR_SOURCE_SETUP;
-	int waitInterval = 100;  // Polling interval (ms)
 
 	std::unique_lock<std::mutex> lock(mSourceSetupMutex);
 	MW_LOG_WARN("Source element[%p] for track[%d] not configured, waiting for setup!", stream->source, type);
 
-	while (timeRemaining >= 0)
+	// Woken by setSourceConfigured()/PauseInjector() notifications; the predicate guards against spurious wakeups.
+	bool setupDone = mSourceSetupCV.wait_for(lock, std::chrono::milliseconds(DEFAULT_TIMEOUT_FOR_SOURCE_SETUP),
+		[&]{ return mPauseInjector || stream->sourceConfigured; });
+
+	// Playback stopped by application takes precedence over setup completion
+	bool ret = setupDone && !mPauseInjector;
+	if (ret)
 	{
-		// Wait for either a notification or timeout
-		auto timeout = std::chrono::milliseconds(waitInterval);
-		auto status = mSourceSetupCV.wait_for(lock, timeout);
-		(void)status;
-		if (mPauseInjector)
-		{
-			//Playback stopped by application
-			break;
-		}
-		else
-		{
-			if (stream->sourceConfigured)
-			{
-				MW_LOG_MIL("Source element[%p] for track[%d] setup completed!", stream->source, type);
-				ret = true;
-				break;
-			}
-		}
-
-		// Reduce remaining time
-		timeRemaining -= waitInterval;
+		MW_LOG_MIL("Source element[%p] for track[%d] setup completed!", stream->source, type);
 	}
-
-	// If not successful, log timeout
-	if (!ret)
+	else
 	{
 		MW_LOG_WARN("Wait for source element setup for track[%d] exited/timed out!", mediaType);
 	}
 
 	return ret;
 }
+
 
 bool InterfacePlayerRDK::HandleVideoBufferSent()
 {
@@ -3645,7 +3640,12 @@ bool InterfacePlayerRDK::SendHelper(int type, MediaSample&& sample, bool initFra
 	// If format is FORMAT_INVALID, we don't know what we are doing here
 	pthread_mutex_lock(&stream->sourceLock);
 
-	if (!stream->sourceConfigured && stream->format != GST_FORMAT_INVALID)
+	bool sourceConfigured;
+	{
+		std::unique_lock<std::mutex> lock(mSourceSetupMutex);
+		sourceConfigured = stream->sourceConfigured;
+	}
+	if (!sourceConfigured && stream->format != GST_FORMAT_INVALID)
 	{
 		bool status = WaitForSourceSetup(type);
 		{
