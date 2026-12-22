@@ -52,6 +52,7 @@ using ::testing::AnyNumber;
 #define GST_NORMAL_PLAY_RATE		1
 
 extern std::vector<void *> g_fakeInvalidatedCCHandles;
+extern void MonitorAV(InterfacePlayerRDK *pInterfacePlayerRDK);
 
 class InterfacePlayerTests : public ::testing::Test
 {
@@ -68,6 +69,7 @@ protected:
 	GstPlayerPriv* mPlayerContext;
 	Configs* mPlayerConfigParams;
 	int cbResponse = 0;
+	NiceMock<MockGstHandlerControl> mHandlerControlMock;
 
 	void SetUp() override
 	{
@@ -85,6 +87,7 @@ protected:
 
 	void TearDown() override
 	{
+		g_mockGstHandlerControl = nullptr;
 		if (g_mockGLib)
 		{
 			::testing::Mock::VerifyAndClearExpectations(g_mockGLib);
@@ -138,6 +141,12 @@ public:
 			.WillOnce(Return(&bus));
 		EXPECT_CALL(*g_mockGStreamer, gst_query_new_position(GST_FORMAT_TIME))
 			.WillOnce(Return(&query));
+	}
+
+	void EnableGstHandlerControl()
+	{
+		ON_CALL(mHandlerControlMock, isEnabled()).WillByDefault(Return(true));
+		g_mockGstHandlerControl = &mHandlerControlMock;
 	}
 
 };
@@ -533,6 +542,54 @@ TEST_F(InterfacePlayerTests, GstStopTestTrue)
 	EXPECT_EQ(mPlayerContext->firstFrameCallbackIdleTaskPending,false);
 }
 
+TEST_F(InterfacePlayerTests, GstApisAreRejectedWhenLifecycleGateIsClosed)
+{
+	NiceMock<MockGstHandlerControl> disabledControl;
+	ON_CALL(disabledControl, isEnabled()).WillByDefault(Return(false));
+	g_mockGstHandlerControl = &disabledControl;
+
+	GstElement pipeline = {.object = {.name = (gchar *)"testpipeline"}};
+	GstElement videoSinkbin = {.object = {.name = (gchar *)"testvideosinkbin"}};
+	GstQuery positionQuery = {};
+	mPlayerContext->pipeline = &pipeline;
+	mPlayerContext->pipelineState = GST_STATE_PLAYING;
+	mPlayerContext->positionQuery = &positionQuery;
+	mPlayerContext->stream[eGST_MEDIATYPE_VIDEO].sinkbin = &videoSinkbin;
+	mPlayerContext->pendingPlayState = true;
+
+	EXPECT_CALL(*g_mockGStreamer, gst_element_set_state(_, _)).Times(0);
+	EXPECT_CALL(*g_mockGStreamer, gst_element_get_state(_, _, _, _)).Times(0);
+	EXPECT_CALL(*g_mockGStreamer, gst_element_query(_, _)).Times(0);
+	EXPECT_CALL(*g_mockGStreamer, gst_query_new_duration(_)).Times(0);
+	EXPECT_CALL(*g_mockGStreamer, gst_query_new_segment(_)).Times(0);
+
+	EXPECT_FALSE(mInterfaceGstPlayer->Pause(true, false));
+	EXPECT_FALSE(mInterfaceGstPlayer->Flush(10.0, 1, false, false));
+	EXPECT_EQ(0, mInterfaceGstPlayer->GetPositionMilliseconds());
+	EXPECT_EQ(0, mInterfaceGstPlayer->GetDurationMilliseconds());
+	EXPECT_EQ(0, mInterfaceGstPlayer->GetVideoPosition());
+	EXPECT_TRUE(mInterfaceGstPlayer->IsCacheEmpty(eGST_MEDIATYPE_VIDEO));
+	mInterfaceGstPlayer->NotifyFragmentCachingComplete();
+	MonitorAV(mInterfaceGstPlayer);
+	EXPECT_TRUE(mPlayerContext->pendingPlayState);
+
+	GstElement videoDec = {.object = {.name = (gchar *)"testvideodec"}};
+	mPlayerContext->video_dec = &videoDec;
+	bool isPlaying = false;
+	EXPECT_EQ(nullptr, mInterfaceGstPlayer->GetVideoPlaybackQuality());
+	EXPECT_FALSE(mInterfaceGstPlayer->StopBuffering(true, isPlaying));
+	EXPECT_FALSE(isPlaying);
+	EXPECT_EQ(0UL, mInterfaceGstPlayer->GetCCDecoderHandle());
+	EXPECT_FALSE(mInterfaceGstPlayer->SetPlayBackRate(2.0));
+	mPlayerContext->video_dec = nullptr;
+
+	mPlayerContext->pipeline = nullptr;
+	mPlayerContext->positionQuery = nullptr;
+	mPlayerContext->stream[eGST_MEDIATYPE_VIDEO].sinkbin = nullptr;
+	mPlayerContext->pipelineState = GST_STATE_NULL;
+	g_mockGstHandlerControl = nullptr;
+}
+
 /* GLib timer source added by the player, captured so that tests can dispatch it as GLib would */
 struct CapturedTimerSource
 {
@@ -754,6 +811,7 @@ TEST_F(InterfacePlayerTests, GstFlush_PipelineNull)
 
 TEST_F(InterfacePlayerTests, GstFlush_PipelineNotPlayingOrPaused)
 {
+	EnableGstHandlerControl();
 	double position = 10.0;
 	int rate = 1;
 	bool shouldTearDown = true;
@@ -774,6 +832,7 @@ TEST_F(InterfacePlayerTests, GstFlush_PipelineNotPlayingOrPaused)
 
 TEST_F(InterfacePlayerTests, GstFlush_DisableAsyncForTrickplay)
 {
+	EnableGstHandlerControl();
 	double position = 10.0;
 	int rate = 30; //trickplay
 	bool shouldTearDown = true;
@@ -800,6 +859,7 @@ TEST_F(InterfacePlayerTests, GstFlush_DisableAsyncForTrickplay)
 
 TEST_F(InterfacePlayerTests, GstFlush_AudioDecoderNotReady)
 {
+	EnableGstHandlerControl();
 	double position = 10.0;
 	int rate = 1;
 	bool shouldTearDown = true;
@@ -829,6 +889,7 @@ TEST_F(InterfacePlayerTests, GstFlush_AudioDecoderNotReady)
 
 TEST_F(InterfacePlayerTests, GstFlush_Success)
 {
+	EnableGstHandlerControl();
 	double position = 10.0;
 	int rate = 1;
 	bool shouldTearDown = false;
@@ -881,6 +942,7 @@ TEST_F(InterfacePlayerTests, GstFlush_Success)
 
 TEST_F(InterfacePlayerTests, GstFlush_SeekFailed)
 {
+	EnableGstHandlerControl();
 	double position = 10.0;
 	int rate = 1;
 	bool shouldTearDown = false;
@@ -916,6 +978,7 @@ TEST_F(InterfacePlayerTests, GstFlush_SeekFailed)
 
 TEST_F(InterfacePlayerTests, GstFlush_ProgressiveMediaFormat)
 {
+	EnableGstHandlerControl();
 	double position = 10.0;
 	int rate = 2; // Trickplay rate
 	bool shouldTearDown = false;
@@ -939,6 +1002,7 @@ TEST_F(InterfacePlayerTests, GstFlush_ProgressiveMediaFormat)
 
 TEST_F(InterfacePlayerTests, GstFlush_ISOBMFFMediaPositionReset)
 {
+	EnableGstHandlerControl();
 	double position = 10.0;
 	int rate = 2; // Trickplay rate
 	bool shouldTearDown = false;
@@ -1337,6 +1401,7 @@ TEST_F(InterfacePlayerTests, GstResetFirstFrame)
  */
 TEST_F(InterfacePlayerTests, GstGetVideoPlaybackQuality_StatsNull)
 {
+	EnableGstHandlerControl();
 	GstElement video_sink{};
 	mPlayerContext->video_sink = &video_sink;
 	GstElement video_dec{};
@@ -1383,6 +1448,7 @@ TEST_F(InterfacePlayerTests, GstGetVideoPlaybackQuality_StatsNull)
  */
 TEST_F(InterfacePlayerTests, GetVideoPlaybackQuality_NoStatsCallDuringStateTransition)
 {
+	EnableGstHandlerControl();
 	GstElement gst_element_pipeline{};
 	gst_element_pipeline.object.name = (gchar *)"testpipeline";
 	mPlayerContext->pipeline = &gst_element_pipeline;
@@ -1412,6 +1478,7 @@ TEST_F(InterfacePlayerTests, GetVideoPlaybackQuality_NoStatsCallDuringStateTrans
  */
 TEST_F(InterfacePlayerTests, GetVideoPlaybackQuality_NoStatsCallAtReadyState)
 {
+	EnableGstHandlerControl();
 	GstElement gst_element_pipeline{};
 	gst_element_pipeline.object.name = (gchar *)"testpipeline";
 	mPlayerContext->pipeline = &gst_element_pipeline;
@@ -1441,6 +1508,7 @@ TEST_F(InterfacePlayerTests, GetVideoPlaybackQuality_NoStatsCallAtReadyState)
  */
 TEST_F(InterfacePlayerTests, GetVideoPlaybackQuality_NoStatsCallAtNullState)
 {
+	EnableGstHandlerControl();
 	GstElement gst_element_pipeline{};
 	gst_element_pipeline.object.name = (gchar *)"testpipeline";
 	mPlayerContext->pipeline = &gst_element_pipeline;
@@ -1470,6 +1538,7 @@ TEST_F(InterfacePlayerTests, GetVideoPlaybackQuality_NoStatsCallAtNullState)
  */
 TEST_F(InterfacePlayerTests, GetVideoPlaybackQuality_NoStatsCallAtVoidPendingState)
 {
+	EnableGstHandlerControl();
 	GstElement gst_element_pipeline{};
 	gst_element_pipeline.object.name = (gchar *)"testpipeline";
 	mPlayerContext->pipeline = &gst_element_pipeline;
@@ -1500,6 +1569,7 @@ TEST_F(InterfacePlayerTests, GetVideoPlaybackQuality_NoStatsCallAtVoidPendingSta
  */
 TEST_F(InterfacePlayerTests, GetVideoPlaybackQuality_NoStatsCallWhenElementIsNull)
 {
+	EnableGstHandlerControl();
 	GstElement gst_element_pipeline{};
 	gst_element_pipeline.object.name = (gchar *)"testpipeline";
 	mPlayerContext->pipeline = &gst_element_pipeline;
@@ -1530,6 +1600,7 @@ TEST_F(InterfacePlayerTests, GetVideoPlaybackQuality_NoStatsCallWhenElementIsNul
  */
 TEST_F(InterfacePlayerTests, GetVideoPlaybackQuality_PlayingState)
 {
+	EnableGstHandlerControl();
 	GstElement video_sink{};
 	mPlayerContext->video_sink = &video_sink;
 	GstElement video_dec{};
@@ -1586,6 +1657,7 @@ TEST_F(InterfacePlayerTests, GetVideoPlaybackQuality_PlayingState)
  */
 TEST_F(InterfacePlayerTests, GetVideoPlaybackQuality_PlayingStateWithRenderedNull)
 {
+	EnableGstHandlerControl();
 	GstElement video_sink{};
 	mPlayerContext->video_sink = &video_sink;
 	GstElement video_dec{};
@@ -1639,6 +1711,7 @@ TEST_F(InterfacePlayerTests, GetVideoPlaybackQuality_PlayingStateWithRenderedNul
  */
 TEST_F(InterfacePlayerTests, GetVideoPlaybackQuality_PlayingStateWithDroppedNull)
 {
+	EnableGstHandlerControl();
 	GstElement video_sink{};
 	mPlayerContext->video_sink = &video_sink;
 	GstElement video_dec{};
@@ -1692,6 +1765,7 @@ TEST_F(InterfacePlayerTests, GetVideoPlaybackQuality_PlayingStateWithDroppedNull
  */
 TEST_F(InterfacePlayerTests, GetVideoPlaybackQuality_PlayingStateWithRenderedAndDroppedNull)
 {
+	EnableGstHandlerControl();
 	GstElement video_sink{};
 	mPlayerContext->video_sink = &video_sink;
 	GstElement video_dec{};
@@ -1744,6 +1818,7 @@ TEST_F(InterfacePlayerTests, GetVideoPlaybackQuality_PlayingStateWithRenderedAnd
  */
 TEST_F(InterfacePlayerTests, GetVideoPlaybackQuality_PausedState)
 {
+	EnableGstHandlerControl();
 	GstElement video_sink{};
 	mPlayerContext->video_sink = &video_sink;
 	GstElement video_dec{};
@@ -1800,6 +1875,7 @@ TEST_F(InterfacePlayerTests, GetVideoPlaybackQuality_PausedState)
  */
 TEST_F(InterfacePlayerTests, GetVideoPlaybackQuality_StateChangeFailure)
 {
+	EnableGstHandlerControl();
 	GstElement gst_element_pipeline{};
 	gst_element_pipeline.object.name = (gchar *)"testpipeline";
 	mPlayerContext->pipeline = &gst_element_pipeline;
@@ -1830,6 +1906,7 @@ TEST_F(InterfacePlayerTests, GetVideoPlaybackQuality_StateChangeFailure)
  */
 TEST_F(InterfacePlayerTests, GetVideoPlaybackQuality_StateChangeNoPreroll)
 {
+	EnableGstHandlerControl();
 	GstElement gst_element_pipeline{};
 	gst_element_pipeline.object.name = (gchar *)"testpipeline";
 	mPlayerContext->pipeline = &gst_element_pipeline;
@@ -1852,6 +1929,7 @@ TEST_F(InterfacePlayerTests, GetVideoPlaybackQuality_StateChangeNoPreroll)
 
 TEST_F(InterfacePlayerTests, GstGetPositionMilliseconds)
 {
+	EnableGstHandlerControl();
 	mPlayerContext->pipeline = nullptr;
 
 	long long result = mInterfaceGstPlayer->GetPositionMilliseconds();
@@ -2060,6 +2138,7 @@ TEST_F(InterfacePlayerTests, GstSetVideoRectangle_VideoSinkNull)
 
 TEST_F(InterfacePlayerTests, StopBuffering_ForceStopTrue)
 {
+	EnableGstHandlerControl();
 	bool isPlaying = false;
 	bool forceStop = true;
 
@@ -2078,6 +2157,7 @@ TEST_F(InterfacePlayerTests, StopBuffering_ForceStopTrue)
 
 TEST_F(InterfacePlayerTests, StopBuffering_EnoughData)
 {
+	EnableGstHandlerControl();
 	bool isPlaying = false;
 	bool forceStop = false;
 
@@ -2102,6 +2182,7 @@ TEST_F(InterfacePlayerTests, StopBuffering_EnoughData)
 
 TEST_F(InterfacePlayerTests, StopBuffering_NotEnoughData)
 {
+	EnableGstHandlerControl();
 	bool isPlaying = false;
 	bool forceStop = false;
 
@@ -2120,6 +2201,7 @@ TEST_F(InterfacePlayerTests, StopBuffering_NotEnoughData)
 
 TEST_F(InterfacePlayerTests, StopBuffering_GstElementGetStateFailure)
 {
+	EnableGstHandlerControl();
 	bool isPlaying = false;
 	bool forceStop = false;
 
@@ -2357,6 +2439,7 @@ TEST_F(InterfacePlayerTests, Queue_and_ClearProtectionEvent)
 
 TEST_F(InterfacePlayerTests, Pause_Success)
 {
+	EnableGstHandlerControl();
 	bool pause = true;
 	bool forceStopGstreamerPreBuffering = true;
 
@@ -2392,6 +2475,7 @@ TEST_F(InterfacePlayerTests, Pause_PipelineNull)
 
 TEST_F(InterfacePlayerTests, Pause_Failure)
 {
+	EnableGstHandlerControl();
 	bool pause = true;
 	bool forceStopGstreamerPreBuffering = false;
 
@@ -2422,6 +2506,7 @@ TEST_F(InterfacePlayerTests, IsCacheEmpty_SourceNull)
 
 TEST_F(InterfacePlayerTests, IsCacheEmpty_CacheLevelNotEmpty)
 {
+	EnableGstHandlerControl();
 	int mediaType = eGST_MEDIATYPE_VIDEO;
 	gst_media_stream* stream = &mPlayerContext->stream[mediaType];
 	stream->source = &gst_element_pipeline;
@@ -2436,6 +2521,7 @@ TEST_F(InterfacePlayerTests, IsCacheEmpty_CacheLevelNotEmpty)
 
 TEST_F(InterfacePlayerTests, IsCacheEmpty_CacheLevelEmpty_BufferUnderrun)
 {
+	EnableGstHandlerControl();
 	int mediaType = eGST_MEDIATYPE_VIDEO;
 	gst_media_stream* stream = &mPlayerContext->stream[mediaType];
 	stream->source = &gst_element_pipeline;
@@ -2451,6 +2537,7 @@ TEST_F(InterfacePlayerTests, IsCacheEmpty_CacheLevelEmpty_BufferUnderrun)
 
 TEST_F(InterfacePlayerTests, IsCacheEmpty_CacheLevelEmpty_PTSChanged)
 {
+	EnableGstHandlerControl();
 	int mediaType = eGST_MEDIATYPE_VIDEO;
 	gst_media_stream* stream = &mPlayerContext->stream[mediaType];
 	stream->source = &gst_element_pipeline;
@@ -3169,6 +3256,7 @@ TEST_F(InterfacePlayerTests, NotifyEOS_AlreadySignalled)
 
 TEST_F(InterfacePlayerTests, NotifyFragmentCachingComplete_PendingPlayStateTrue)
 {
+	EnableGstHandlerControl();
 	mPlayerContext->pendingPlayState = true;
 	GstElement gst_element_pipeline = {.object = {.name = (gchar *)"pipeline"}};
 	mPlayerContext->pipeline = &gst_element_pipeline;
@@ -3183,6 +3271,7 @@ TEST_F(InterfacePlayerTests, NotifyFragmentCachingComplete_PendingPlayStateTrue)
 
 TEST_F(InterfacePlayerTests, NotifyFragmentCachingComplete_SetStateFailure)
 {
+	EnableGstHandlerControl();
 	mPlayerContext->pendingPlayState = true;
 	GstElement gst_element_pipeline = {.object = {.name = (gchar *)"pipeline"}};
 	mPlayerContext->pipeline = &gst_element_pipeline;
@@ -3601,6 +3690,7 @@ TEST_F(InterfacePlayerTests, DisableDecoderHandleNotified)
 
 TEST_F(InterfacePlayerTests, SignalSubtitleClock_PadPushFail)
 {
+	EnableGstHandlerControl();
 	gint64 vPTS = 90000; // 1 second in 90KHz clock
 	bool state = false;
 	GstElement gst_element_pipeline = {.object = {.name = (gchar *)"pipeline"}};
@@ -3630,6 +3720,7 @@ TEST_F(InterfacePlayerTests, SignalSubtitleClock_PadPushFail)
 
 TEST_F(InterfacePlayerTests, SignalSubtitleClock_NonPlayingState)
 {
+	EnableGstHandlerControl();
 	gint64 vPTS = 90000; // 1 second in 90KHz clock
 	bool state = false;
 	GstElement gst_element_pipeline = {.object = {.name = (gchar *)"pipeline"}};
@@ -3649,6 +3740,7 @@ TEST_F(InterfacePlayerTests, SignalSubtitleClock_NonPlayingState)
 
 TEST_F(InterfacePlayerTests, SignalSubtitleClock_Null)
 {
+	EnableGstHandlerControl();
 	gint64 vPTS = 90000; // 1 second in 90KHz clock
 	bool state = false;
 	GstElement gst_element_pipeline = {.object = {.name = (gchar *)"pipeline"}};
@@ -3683,6 +3775,7 @@ TEST_F(InterfacePlayerTests, SignalSubtitleClock_Null)
 
 TEST_F(InterfacePlayerTests, FlushTrack_VideoType)
 {
+	EnableGstHandlerControl();
 	int mediaType = eGST_MEDIATYPE_VIDEO;
 	double pos = 10.0;
 	double audioDelta = 0.0;
