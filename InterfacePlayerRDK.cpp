@@ -74,6 +74,37 @@ static const char* GstPluginNameVMX = "verimatrixdecryptor";
 #define PI_PLAYER_PROFILE_ACTIVE() (interfacePlayerPriv->gstPrivateContext->IsConfigureToFirstFrameProfileActive())
 #define PI_PLAYER_PROFILE_SCOPE(name) PI_PROFILE_SCOPE_IF(name, PI_PLAYER_PROFILE_ACTIVE())
 
+/**
+ * @brief Update source setup state under mSourceSetupMutex and wake any WaitForSourceSetup() waiters.
+ * Lock order: sourceLock -> mSourceSetupMutex. Callers must not hold mSourceSetupMutex.
+ */
+static void setSourceConfigured(InterfacePlayerRDK* player, gst_media_stream* stream, bool configured)
+{
+	{
+		std::lock_guard<std::mutex> lock(player->mSourceSetupMutex);
+		stream->sourceConfigured = configured;
+	}
+	player->mSourceSetupCV.notify_all();
+}
+
+/**
+ * @brief Replace a stream source/sinkbin pointer under mSourceSetupMutex and release the previous reference after unlocking.
+ * GStreamer calls must not run under mSourceSetupMutex because gst_enough_data() takes it on streaming threads.
+ */
+static void setStreamElement(InterfacePlayerRDK* player, GstElement** slot, GstElement* value)
+{
+	GstElement* old = NULL;
+	{
+		std::lock_guard<std::mutex> lock(player->mSourceSetupMutex);
+		old = *slot;
+		*slot = value;
+	}
+	if (old)
+	{
+		gst_object_unref(old);
+	}
+}
+
 std::pair <CipherType, const char *> CipherToStringMap[] = {
 	{CIPHER_TYPE_CENC, "cenc"},
 	{CIPHER_TYPE_CBC1, "cbc1"},
@@ -1674,10 +1705,10 @@ void InterfacePlayerRDK::TearDownStream(int type)
 			interfacePlayerPriv->gstPrivateContext->usingClosedCaptionsControl = false;
 			MW_LOG_INFO("Set false for usingClosedCaptionsControl flag");
 		}
-		g_clear_object(&stream->sinkbin);
-		g_clear_object(&stream->source);
+		setStreamElement(this, &stream->sinkbin, NULL);
+		setStreamElement(this, &stream->source, NULL);
 		setSourceConfigured(this, stream, false);
-	}
+		}
 	pthread_mutex_unlock(&stream->sourceLock);
 	if (mediaType == eGST_MEDIATYPE_VIDEO)
 	{
@@ -1725,12 +1756,12 @@ void InterfacePlayerRDK::TearDownStream(int type)
 					MW_LOG_INFO("InterfacePlayerRDK::TearDownStream: Unable to remove CC sinkbin from pipeline");
 				}
 			}
-			g_clear_object(&stream->sinkbin);
+			setStreamElement(this, &stream->sinkbin, NULL);
 		}
 		if (stream->source)
 		{
 			MW_LOG_WARN("InterfacePlayerRDK::TearDownStream: CC source still assigned, clearing");
-			g_clear_object(&stream->source);
+			setStreamElement(this, &stream->source, NULL);
 		}
 		pthread_mutex_unlock(&stream->sourceLock);
 	}
@@ -2247,18 +2278,6 @@ static void gst_enough_data(GstElement *source, void *_this)
 	}
 }
 
-/**
- * @brief Update source setup state under mSourceSetupMutex and wake any WaitForSourceSetup() waiters.
- * Lock order: sourceLock -> mSourceSetupMutex. Callers must not hold mSourceSetupMutex.
- */
-static void setSourceConfigured(InterfacePlayerRDK* player, gst_media_stream* stream, bool configured)
-{
-	{
-		std::lock_guard<std::mutex> lock(player->mSourceSetupMutex);
-		stream->sourceConfigured = configured;
-	}
-	player->mSourceSetupCV.notify_all();
-}
 
 void InterfacePlayerRDK::InitializeSourceForPlayer(void *PlayerInstance, void * source, int type)
 {
@@ -2503,13 +2522,16 @@ static void gst_found_source(GObject * object, GObject * orig, GParamSpec * pspe
 	{
 		gst_media_stream *stream;
 		stream = &privatePlayer->gstPrivateContext->stream[mediaType];
-		g_object_get(orig, pspec->name, &stream->source, NULL);
-		if (!stream->source || !GST_IS_APP_SRC(stream->source))
+		GstElement* newSource = NULL;
+				g_object_get(orig, pspec->name, &newSource, NULL);
+				if (!newSource || !GST_IS_APP_SRC(newSource))
 		{
-			MW_LOG_ERR("Invalid source element[%p] for track[%d]", stream->source, mediaType);
-			g_clear_object(&stream->source);
+					MW_LOG_ERR("Invalid source element[%p] for track[%d]", newSource, mediaType);
+					g_clear_object(&newSource);
+					setStreamElement(pInterfacePlayerRDK, &stream->source, NULL);
 			return;
 		}
+				setStreamElement(pInterfacePlayerRDK, &stream->source, newSource);
 		gstInitializeSource(pInterfacePlayerRDK, G_OBJECT(stream->source), mediaType);
 	}
 }
@@ -2652,7 +2674,7 @@ void InterfacePlayerRDK::SetupClosedCaptionControlStream()
 				MW_LOG_INFO("Unable to remove stale sinkbin from pipeline");
 			}
 		}
-		g_clear_object(&stream->sinkbin);
+		setStreamElement(pInterfacePlayerRDK, &stream->sinkbin, NULL);
 	}
 	if (privatePlayer->gstPrivateContext->subtitle_sink)
 	{
@@ -2663,10 +2685,7 @@ void InterfacePlayerRDK::SetupClosedCaptionControlStream()
 	if (stream->source)
 	{
 		MW_LOG_ERR("source already assigned");
-		g_clear_object(&stream->source);
-	}
-
-	// Create elements
+		setStreamElement(pInterfacePlayerRDK, &stream->source, NULL);
 	// Note: rialtomsesubtitlesink is a custom sink that handles CC command data
 	if (!(appsrc = InterfacePlayerRDK_GetAppSrc(pInterfacePlayerRDK, eGST_MEDIATYPE_SUBTITLE)))
 	{
@@ -2696,9 +2715,9 @@ void InterfacePlayerRDK::SetupClosedCaptionControlStream()
 		else
 		{
 			// Everything succeeded, retain references to the elements
-			stream->source = GST_ELEMENT(gst_object_ref_sink(appsrc));
+			setStreamElement(pInterfacePlayerRDK, &stream->source, GST_ELEMENT(gst_object_ref_sink(appsrc)));
 			privatePlayer->gstPrivateContext->subtitle_sink = GST_ELEMENT(gst_object_ref_sink(textsink));
-			stream->sinkbin = GST_ELEMENT(gst_object_ref_sink(subtitlebin));
+						setStreamElement(pInterfacePlayerRDK, &stream->sinkbin, GST_ELEMENT(gst_object_ref_sink(subtitlebin)));
 
 			MW_LOG_INFO("Added subtitle bin with %s %p to pipeline",
 						GST_ELEMENT_NAME(privatePlayer->gstPrivateContext->subtitle_sink),
@@ -2800,17 +2819,17 @@ int InterfacePlayerRDK::SetupStream(int streamId,  void *playerInstance, std::st
 				gst_element_add_pad(subtitlebin, gst_ghost_pad_new("sink", targetPad));
 				gst_object_unref(targetPad);
 
-				stream->sinkbin = GST_ELEMENT(gst_object_ref_sink(subtitlebin));
+				setStreamElement(this, &stream->sinkbin, GST_ELEMENT(gst_object_ref_sink(subtitlebin)));
 
 				GstElement* appsrc = InterfacePlayerRDK_GetAppSrc(pInterfacePlayerRDK, eGST_MEDIATYPE_SUBTITLE);
 				if (!appsrc)
 				{
 					MW_LOG_ERR("Failed to create subtitle appsrc");
-					g_clear_object(&stream->sinkbin);
+					setStreamElement(this, &stream->sinkbin, NULL);
 					setSourceConfigured(this, stream, false);
 					return -1;
 				}
-				stream->source = GST_ELEMENT(gst_object_ref_sink(appsrc));
+				setStreamElement(this, &stream->source, GST_ELEMENT(gst_object_ref_sink(appsrc)));
 
 				gst_bin_add(GST_BIN(interfacePlayerPriv->gstPrivateContext->pipeline), stream->source);
 				gst_bin_add(GST_BIN(interfacePlayerPriv->gstPrivateContext->pipeline), stream->sinkbin);
@@ -2826,8 +2845,8 @@ int InterfacePlayerRDK::SetupStream(int streamId,  void *playerInstance, std::st
 					{
 						MW_LOG_ERR("Unable to remove subtitle source from pipeline");
 					}
-					g_clear_object(&stream->sinkbin);
-					g_clear_object(&stream->source);
+					setStreamElement(this, &stream->sinkbin, NULL);
+					setStreamElement(this, &stream->source, NULL);
 					setSourceConfigured(this, stream, false);
 					return -1;
 				}
@@ -2846,8 +2865,8 @@ int InterfacePlayerRDK::SetupStream(int streamId,  void *playerInstance, std::st
 					{
 						MW_LOG_ERR("Unable to remove subtitle source from pipeline");
 					}
-					g_clear_object(&stream->sinkbin);
-					g_clear_object(&stream->source);
+					setStreamElement(this, &stream->sinkbin, NULL);
+					setStreamElement(this, &stream->source, NULL);
 					setSourceConfigured(this, stream, false);
 					return -1;
 				}
@@ -2859,16 +2878,16 @@ int InterfacePlayerRDK::SetupStream(int streamId,  void *playerInstance, std::st
 			else
 			{
 				MW_LOG_INFO("subs using subtecbin");
-				stream->sinkbin = gst_element_factory_make("subtecbin", NULL);			/* Creates a new element of "subtecbin" type and returns a new GstElement */
-				if (!stream->sinkbin)													/* When a new element can not be created a NULL is returned */
+				GstElement* subtecbin = gst_element_factory_make("subtecbin", NULL);			/* Creates a new element of "subtecbin" type and returns a new GstElement */
+				if (!subtecbin)														/* When a new element can not be created a NULL is returned */
 				{
 					MW_LOG_WARN("Cannot set up subtitle subtecbin");
 					return -1;
 				}
-				stream->sinkbin = GST_ELEMENT(gst_object_ref_sink(stream->sinkbin));	/* Retain a counted reference to sinkbin. */
+				setStreamElement(this, &stream->sinkbin, GST_ELEMENT(gst_object_ref_sink(subtecbin)));	/* Retain a counted reference to sinkbin. */
 				g_object_set(G_OBJECT(stream->sinkbin), "sync", FALSE, NULL);
 
-				stream->source = GST_ELEMENT(gst_object_ref_sink(InterfacePlayerRDK_GetAppSrc(pInterfacePlayerRDK, eGST_MEDIATYPE_SUBTITLE)));
+				setStreamElement(this, &stream->source, GST_ELEMENT(gst_object_ref_sink(InterfacePlayerRDK_GetAppSrc(pInterfacePlayerRDK, eGST_MEDIATYPE_SUBTITLE))));
 				gst_bin_add_many(GST_BIN(interfacePlayerPriv->gstPrivateContext->pipeline), stream->source, stream->sinkbin, NULL);		/* Add source and sink to the current pipeline */
 
 				if (!gst_element_link_many(stream->source, stream->sinkbin, NULL))			/* forms a GstElement link chain; linking stream->source to stream->sinkbin */
@@ -2894,7 +2913,7 @@ int InterfacePlayerRDK::SetupStream(int streamId,  void *playerInstance, std::st
 			MW_LOG_ERR("Failed to create playbin for track[%d]", streamId);
 			return -1;
 		}
-		stream->sinkbin = GST_ELEMENT(gst_object_ref_sink(playbin));	/* Retain a counted reference to the playbin. */
+		setStreamElement(this, &stream->sinkbin, GST_ELEMENT(gst_object_ref_sink(playbin)));	/* Retain a counted reference to the playbin. */
 
 		if (m_gstConfigParam->tcpServerSink)
 		{
@@ -2947,7 +2966,7 @@ int InterfacePlayerRDK::SetupStream(int streamId,  void *playerInstance, std::st
 			else
 			{
 				MW_LOG_ERR("Failed to create rialtomsevideosink");
-				g_clear_object(&stream->sinkbin);
+				setStreamElement(this, &stream->sinkbin, NULL);
 				return -1;
 			}
 		}
@@ -2964,7 +2983,7 @@ int InterfacePlayerRDK::SetupStream(int streamId,  void *playerInstance, std::st
 			else
 			{
 				MW_LOG_ERR("Failed to create rialtomseaudiosink");
-				g_clear_object(&stream->sinkbin);
+				setStreamElement(this, &stream->sinkbin, NULL);
 				return -1;
 			}
 		}
@@ -2997,7 +3016,7 @@ int InterfacePlayerRDK::SetupStream(int streamId,  void *playerInstance, std::st
 	if (!gst_bin_add(GST_BIN(interfacePlayerPriv->gstPrivateContext->pipeline), stream->sinkbin))
 	{
 		MW_LOG_ERR("Failed to add playbin for track[%d] to pipeline", streamId);
-		g_clear_object(&stream->sinkbin);
+		setStreamElement(this, &stream->sinkbin, NULL);
 		return -1;
 	}
 
@@ -3056,7 +3075,7 @@ int InterfacePlayerRDK::SetupStream(int streamId,  void *playerInstance, std::st
 	{
 		MW_LOG_ERR("Failed to activate playbin for track[%d]", streamId);
 		gst_bin_remove(GST_BIN(interfacePlayerPriv->gstPrivateContext->pipeline), stream->sinkbin);
-		g_clear_object(&stream->sinkbin);
+		setStreamElement(this, &stream->sinkbin, NULL);
 		return -1;
 	}
 	return 0;
@@ -4152,6 +4171,7 @@ bool InterfacePlayerRDK::PipelineConfiguredForMedia(int type)
 	gst_media_stream *stream = &interfacePlayerPriv->gstPrivateContext->stream[type];
 	if (stream)
 	{
+		std::lock_guard<std::mutex> lock(mSourceSetupMutex);
 		pipelineConfigured = stream->sourceConfigured;
 	}
 	return pipelineConfigured;
@@ -4186,6 +4206,7 @@ bool InterfacePlayerRDK::IsStreamReady(int mediaType)
 
 	const gst_media_stream *stream = &interfacePlayerPriv->gstPrivateContext->stream[mediaType];
 
+	std::lock_guard<std::mutex> lock(mSourceSetupMutex);
 	StreamReady = stream->sinkbin && stream->sourceConfigured;
 	return StreamReady;
 }
