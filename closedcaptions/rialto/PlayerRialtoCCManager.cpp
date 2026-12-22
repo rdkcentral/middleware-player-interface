@@ -38,7 +38,9 @@ int PlayerRialtoCCManager::Initialize(void * handle)
 	// Held for the whole handle-assignment + configuration sequence so a
 	// concurrent Initialize()/SetTrack() call can't interleave and configure
 	// the wrong handle (or leave this handle unconfigured).
+	MW_LOG_WARN("PlayerRialtoCCManager::Initialize waiting for control mutex; handle=%p", handle);
 	std::lock_guard<std::mutex> lock(mControlMutex);
+	MW_LOG_WARN("PlayerRialtoCCManager::Initialize acquired control mutex; handle=%p", handle);
 	const bool changedHandle = (handle != mSubtitleControlHandle);
 	mSubtitleControlHandle = handle;
 
@@ -55,6 +57,7 @@ int PlayerRialtoCCManager::Initialize(void * handle)
 		(void) SetTrackLocked(mTrack, mTrackFormat);
 	}
 
+	MW_LOG_WARN("PlayerRialtoCCManager::Initialize completed under control mutex");
 	return 0;
 }
 
@@ -76,13 +79,16 @@ int PlayerRialtoCCManager::GetId()
 void PlayerRialtoCCManager::ResetState()
 {
 	MW_LOG_INFO("PlayerRialtoCCManager::Resetting");
+	MW_LOG_WARN("PlayerRialtoCCManager::ResetState waiting for control mutex");
 	std::lock_guard<std::mutex> lock(mControlMutex);
+	MW_LOG_WARN("PlayerRialtoCCManager::ResetState acquired control mutex");
 	EnsureRendererCommsInitialized();
 	MW_LOG_WARN("PlayerCCManagerBase::mEnabled=%d", mEnabled);
 	MW_LOG_INFO("PlayerRialtoCCManager::muting");
 	StopRenderingLocked();
 	ResetTrackState();
 	mSubtitleControlHandle = nullptr;
+	MW_LOG_WARN("PlayerRialtoCCManager::ResetState cleared handle under control mutex");
 }
 
 /**

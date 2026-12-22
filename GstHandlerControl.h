@@ -90,6 +90,11 @@ class GstHandlerControl{
 			}
 		}
 
+		bool isActive() const
+		{
+			return mpController != nullptr;
+		}
+
 		/**
 		 * @brief should be called at the start of each handler e.g. using HANDLER_CONTROL_HELPER
 		 * @return returns true when the handler should exit straight away without performing any action

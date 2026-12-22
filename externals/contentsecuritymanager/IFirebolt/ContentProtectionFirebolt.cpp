@@ -283,6 +283,11 @@ bool ContentProtectionFirebolt::AcquireLicenseOpenOrUpdate( std::string clientId
 						UpdateDrmSession(sessionId, errorCode,
 								licenseRequestStr, initData, drmSession);
 				}
+				if (!result)
+				{
+					MW_LOG_WARN("ContentProtection transport outcome; operation=%s attempt=%u trace=%s error=%d responseBytes=%zu",
+						apiName, retryCount + 1, moneyTraceMetadata[0][1], errorCode, drmSession.size());
+				}
 				if (drmSession.empty())
 				{
 					MW_LOG_WARN("DrmSession Response is empty.");
@@ -411,7 +416,8 @@ bool ContentProtectionFirebolt::AcquireLicenseOpenOrUpdate( std::string clientId
 						ambiguousOpenOutcome = !update;
 						if (ambiguousOpenOutcome)
 						{
-							MW_LOG_ERR("ContentProtection OpenDrmSession outcome is unknown after timeout; suppressing automatic retry to avoid a duplicate session");
+							MW_LOG_ERR("ContentProtection OpenDrmSession attempt=%u trace=%s timed out without a usable response; server-side completion is unknown, suppressing retry to avoid a possible duplicate session",
+								retryCount + 1, moneyTraceMetadata[0][1]);
 						}
 						else
 						{

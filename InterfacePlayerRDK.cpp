@@ -259,7 +259,11 @@ InterfacePlayerRDK::~InterfacePlayerRDK()
 		std::lock_guard<std::mutex> bufferingLock(gstPrivateContext->bufferingTimeoutMutex);
 		gstPrivateContext->bufferingTimeoutControl.disable();
 	}
+	MW_LOG_WARN("InterfacePlayerRDK destructor waiting for buffering timeout handlers; active=%d",
+		gstPrivateContext->bufferingTimeoutControl.instancesRunning());
 	gstPrivateContext->bufferingTimeoutControl.waitUntilDone();
+	MW_LOG_WARN("InterfacePlayerRDK destructor finished waiting for buffering timeout handlers; active=%d",
+		gstPrivateContext->bufferingTimeoutControl.instancesRunning());
 	interfacePlayerPriv->gstPrivateContext->StopConfigureToFirstFrameProfile();
 	DestroyPipeline();
 	/* safe delete configuration parameter */
@@ -1815,7 +1819,11 @@ void InterfacePlayerRDK::Stop(bool keepLastFrame)
 	 * should not have a significant performance impact.*/
 	interfacePlayerPriv->gstPrivateContext->syncControl.waitForDone(50, "bus_sync_handler");
 	interfacePlayerPriv->gstPrivateContext->aSyncControl.waitForDone(50, "bus_message");
+	MW_LOG_WARN("InterfacePlayerRDK::Stop waiting for buffering timeout handlers; active=%d",
+		interfacePlayerPriv->gstPrivateContext->bufferingTimeoutControl.instancesRunning());
 	interfacePlayerPriv->gstPrivateContext->bufferingTimeoutControl.waitUntilDone();
+	MW_LOG_WARN("InterfacePlayerRDK::Stop finished waiting for buffering timeout handlers; active=%d",
+		interfacePlayerPriv->gstPrivateContext->bufferingTimeoutControl.instancesRunning());
 	interfacePlayerPriv->gstPrivateContext->callbackControl.disable();
 	DisconnectSignals();
 	interfacePlayerPriv->gstPrivateContext->aSyncControl.waitForDone(100, "callback handler");
@@ -5419,6 +5427,8 @@ static gboolean buffering_timeout(InterfacePlayerRDK *pInterfacePlayerRDK, std::
 				   calloutScopeHelper,
 				   privatePlayer, pipeline, targetState, profileActive, queuedFrames, bufferingTimeoutCnt, isBufferingTimeoutConditionMet, isPlayerReady]() mutable
 		{
+			MW_LOG_WARN("buffering_timeout deferred callout entered; own handler scope active=%d ready=%d timedOut=%d",
+				calloutScopeHelper && calloutScopeHelper->isActive(), isPlayerReady, isBufferingTimeoutConditionMet);
 			bool isRateCorrectionDefaultOnPlaying = false;
 			if (isPlayerReady)
 			{
@@ -5427,6 +5437,8 @@ static gboolean buffering_timeout(InterfacePlayerRDK *pInterfacePlayerRDK, std::
 					if (!privatePlayer->gstPrivateContext->bufferingTimeoutControl.isEnabled() ||
 						!privatePlayer->gstPrivateContext->buffering_in_progress)
 					{
+						MW_LOG_WARN("buffering_timeout deferred callout cancelled; own handler scope active=%d before closure exit",
+							calloutScopeHelper && calloutScopeHelper->isActive());
 						if (pipeline)
 						{
 							gst_object_unref(pipeline);
@@ -5447,9 +5459,15 @@ static gboolean buffering_timeout(InterfacePlayerRDK *pInterfacePlayerRDK, std::
 					privatePlayer->gstPrivateContext->buffering_in_progress = false;
 				}
 			}
+			MW_LOG_WARN("buffering_timeout deferred player-state access complete; own handler scope active=%d",
+				calloutScopeHelper && calloutScopeHelper->isActive());
 			if (bufferingTimeoutCb)
 			{
+				MW_LOG_WARN("buffering_timeout releasing handler scope before application callback; active=%d",
+					calloutScopeHelper && calloutScopeHelper->isActive());
 				calloutScopeHelper.reset();
+				MW_LOG_WARN("buffering_timeout application callback starting; captured handler scope released=%d",
+					!calloutScopeHelper);
 				bufferingTimeoutCb(isBufferingTimeoutConditionMet, isRateCorrectionDefaultOnPlaying, isPlayerReady);
 			}
 		};

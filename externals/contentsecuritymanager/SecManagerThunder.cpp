@@ -217,6 +217,9 @@ bool SecManagerThunder::AcquireLicenseOpenOrUpdate( std::string clientId, std::s
 					apiName, session.getSessionID().c_str(), retryCount);
 				response = JsonObject{};
 				rpcResult = mSecManagerObj.InvokeJSONRPC(apiName, param, response, 10000);
+				MW_LOG_WARN("SecManager JSON-RPC outcome; operation=%s attempt=%u transportResult=%d responseHasResult=%d",
+					apiName, retryCount + 1, rpcResult,
+					response.HasLabel("success") || response.HasLabel("secManagerResultContext"));
 				if (rpcResult)
 				{
 					ContentSecurityManagerSession newSession;
@@ -324,7 +327,8 @@ bool SecManagerThunder::AcquireLicenseOpenOrUpdate( std::string clientId, std::s
 						ambiguousOpenOutcome = !session.isSessionValid();
 						if (ambiguousOpenOutcome)
 						{
-							MW_LOG_ERR("SecManager openPlaybackSession outcome is unknown; suppressing automatic retry to avoid a duplicate session");
+							MW_LOG_ERR("SecManager openPlaybackSession attempt=%u trace=%s returned no usable response; server-side completion is unknown, suppressing retry to avoid a possible duplicate session",
+								retryCount + 1, moneyTraceMetadata[0][1]);
 						}
 						else
 						{

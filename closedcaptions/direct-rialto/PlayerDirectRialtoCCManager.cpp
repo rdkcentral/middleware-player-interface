@@ -68,7 +68,9 @@ int PlayerDirectRialtoCCManager::Initialize(void *handle)
 	// Held for the whole handle-assignment + configuration sequence so a
 	// concurrent Initialize()/SetTrack() call can't interleave and configure
 	// the wrong handle (or leave this handle unconfigured).
+	MW_LOG_WARN("PlayerDirectRialtoCCManager::Initialize waiting for control mutex; handle=%p", handle);
 	std::lock_guard<std::mutex> lock(m_controlMutex);
+	MW_LOG_WARN("PlayerDirectRialtoCCManager::Initialize acquired control mutex; handle=%p", handle);
 	const bool changedHandle = (newControl != m_control);
 	m_control = newControl;
 
@@ -220,7 +222,9 @@ void PlayerDirectRialtoCCManager::StopRenderingLocked()
 void PlayerDirectRialtoCCManager::ResetState()
 {
 	MW_LOG_INFO("ENTRY");
+	MW_LOG_WARN("PlayerDirectRialtoCCManager::ResetState waiting for control mutex");
 	std::lock_guard<std::mutex> lock(m_controlMutex);
+	MW_LOG_WARN("PlayerDirectRialtoCCManager::ResetState acquired control mutex");
 	EnsureRendererCommsInitialized();
 	MW_LOG_WARN("PlayerCCManagerBase::mEnabled=%d", mEnabled);
 	MW_LOG_INFO("ENTRY — muting CC");
