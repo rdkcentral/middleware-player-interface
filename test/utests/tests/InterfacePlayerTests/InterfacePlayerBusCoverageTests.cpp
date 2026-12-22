@@ -481,6 +481,21 @@ TEST_F(InterfacePlayerBusCoverageTests, BusMessage_RialtoMseVideoSinkNullToReady
 	EXPECT_EQ(mSignalHandlers.count("buffer-underflow-callback"), 1u);
 }
 
+// RDKEMW-27877: no underflow-callback connect on a rialtomse sink while teardown is in progress
+TEST_F(InterfacePlayerBusCoverageTests, BusMessage_RialtoMseSinkNullToReadyDuringTeardown_SkipsUnderflowConnect)
+{
+	CreatePipelineForBus();
+	mPlayerContext->usingRialtoSink = false;
+	mSoc->handleErrors = false;
+	mPlayerContext->mTeardownInProgress = true;
+
+	GstElement sink = {.object = {.name = (gchar *)"rialtomsevideosink"}};
+	SendBusStateChange(&sink, GST_STATE_NULL, GST_STATE_READY);
+
+	EXPECT_EQ(mSignalHandlers.count("buffer-underflow-callback"), 0u);
+	mPlayerContext->mTeardownInProgress = false;
+}
+
 TEST_F(InterfacePlayerBusCoverageTests, BusMessage_VideoDecoderNullToReadyWithoutHandleErrors_ConnectsDecodeErrorCallback)
 {
 	CreatePipelineForBus();
