@@ -1836,7 +1836,7 @@ void InterfacePlayerRDK::Stop(bool keepLastFrame)
 	interfacePlayerPriv->gstPrivateContext->bufferingTimeoutControl.waitForDone(50, "buffering_timeout");
 	interfacePlayerPriv->gstPrivateContext->callbackControl.disable();
 	DisconnectSignals();
-	interfacePlayerPriv->gstPrivateContext->aSyncControl.waitForDone(100, "callback handler");
+	interfacePlayerPriv->gstPrivateContext->callbackControl.waitForDone(100, "callback handler");
 
 	// Remove probes before setting the pipeline to NULL
 	RemoveProbes();
