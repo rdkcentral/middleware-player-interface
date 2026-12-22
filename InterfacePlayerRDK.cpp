@@ -57,6 +57,7 @@
 #endif
 #define GST_DELAY_BETWEEN_PTS_CHECK_FOR_EOS_ON_UNDERFLOW 500    /**< A timeout interval in milliseconds to check pts in case of underflow */
 #define GST_MIN_DECODE_ERROR_INTERVAL 10000                     /**< Minimum time interval in milliseconds between two decoder error CB to send anomaly error */
+#define API_DRAIN_MAX_ATTEMPTS 5                                 /**< destructor gives up waiting for in-flight public APIs after this many drain attempts */
 #define API_DRAIN_TIMEOUT_MS 1000                                /**< max wait per attempt to drain in-flight public APIs */
 #define BUFFERING_TIMEOUT_PRIORITY -70                           /**< 0 is DEFAULT priority whereas -100 is the HIGH_PRIORITY */
 
@@ -250,9 +251,15 @@ trickTeardown(false), mFirstFrameRequired(false), mResumeInjector(false), Pipeli
 InterfacePlayerRDK::~InterfacePlayerRDK()
 {
 	GstPlayerPriv *gstPrivateContext = interfacePlayerPriv->gstPrivateContext;
+	int drainAttempt = 0;
 	while (!gstPrivateContext->apiControl.waitForDone(API_DRAIN_TIMEOUT_MS, "api calls"))
 	{
-		MW_LOG_ERR("InterfacePlayerRDK::~InterfacePlayerRDK: waiting for API calls before releasing player state");
+		if (++drainAttempt >= API_DRAIN_MAX_ATTEMPTS)
+		{
+			MW_LOG_ERR("InterfacePlayerRDK::~InterfacePlayerRDK: API calls still running after %d attempts; continuing teardown", drainAttempt);
+			break;
+		}
+		MW_LOG_ERR("InterfacePlayerRDK::~InterfacePlayerRDK: waiting for API calls before releasing player state (attempt %d)", drainAttempt);
 	}
 	InvalidatePlayerTimers(*gstPrivateContext->timerContext, true);
 	TimerRemove(gstPrivateContext->periodicProgressCallbackIdleTaskId, "periodicProgressCallbackIdleTaskId");
@@ -1758,6 +1765,8 @@ void InterfacePlayerRDK::Stop(bool keepLastFrame)
 	if (!interfacePlayerPriv->gstPrivateContext->apiControl.waitForDone(API_DRAIN_TIMEOUT_MS, "api calls"))
 	{
 		MW_LOG_ERR("InterfacePlayerRDK::Stop: API calls did not drain; deferring pipeline teardown");
+		// Pipeline is still alive, so re-open the gate; otherwise every guarded API stays rejected until the next CreatePipeline()
+		interfacePlayerPriv->gstPrivateContext->apiControl.enable();
 		return;
 	}
 	interfacePlayerPriv->gstPrivateContext->StopConfigureToFirstFrameProfile();
@@ -3233,6 +3242,7 @@ void InterfacePlayerRDK::ResetFirstFrame(void)
  */
 GstPlaybackQualityStruct* InterfacePlayerRDK::GetVideoPlaybackQuality(void)
 {
+	HANDLER_CONTROL_HELPER(interfacePlayerPriv->gstPrivateContext->apiControl, nullptr);
 	GstStructure *stats = nullptr;
 	GstElement *element;
 	GstState current{};
@@ -3498,6 +3508,7 @@ void InterfacePlayerRDK::SetVideoRectangle(int x, int y, int w, int h)
 bool InterfacePlayerRDK::StopBuffering(bool forceStop, bool &isPlaying)
 {
 	bool sendEndEvent = false;
+	HANDLER_CONTROL_HELPER(interfacePlayerPriv->gstPrivateContext->apiControl, sendEndEvent);
 	if (interfacePlayerPriv->gstPrivateContext->video_dec)
 	{
 		int frames = -1;
@@ -3549,6 +3560,7 @@ bool InterfacePlayerRDK::StopBuffering(bool forceStop, bool &isPlaying)
 unsigned long InterfacePlayerRDK::GetCCDecoderHandle()
 {
 	gpointer dec_handle = NULL;
+	HANDLER_CONTROL_HELPER(interfacePlayerPriv->gstPrivateContext->apiControl, 0);
 
 	if (interfacePlayerPriv->gstPrivateContext->usingClosedCaptionsControl)
 	{
@@ -5265,6 +5277,7 @@ static gboolean bus_message(GstBus * bus, GstMessage * msg, InterfacePlayerRDK *
 bool InterfacePlayerRDK::SetPlayBackRate(double rate)
 {
 	bool ret = false;
+	HANDLER_CONTROL_HELPER(interfacePlayerPriv->gstPrivateContext->apiControl, ret);
 	PI_PLAYER_PROFILE_SCOPE("player_set_playback_rate");
 	std::vector<GstElement*> sources;
 	MW_LOG_TRACE("InterfacePlayerRDK: gst_event_new_instant_rate_change: %f ...V6", rate);
@@ -5954,6 +5967,7 @@ void InterfacePlayerRDK::DisableDecoderHandleNotified()
 bool InterfacePlayerRDK::SignalSubtitleClock(gint64 vPTS, bool state)
 {
 	bool signalSent=false;
+	HANDLER_CONTROL_HELPER(interfacePlayerPriv->gstPrivateContext->apiControl, signalSent);
 	bool underflowState = state;
 	gint64 videoPTS = vPTS;
 	gst_media_stream* stream = &interfacePlayerPriv->gstPrivateContext->stream[eGST_MEDIATYPE_SUBTITLE];
@@ -6133,6 +6147,7 @@ double InterfacePlayerRDK::FlushTrack(int mediaType, double pos, double audioDel
 {
 	double startPosition = 0;
 	GstMediaType type = static_cast<GstMediaType>(mediaType);
+	HANDLER_CONTROL_HELPER(interfacePlayerPriv->gstPrivateContext->apiControl, (double)GST_NORMAL_PLAY_RATE);
 
 	MW_LOG_MIL("Entering InterfacePlayerRDK::FlushTrack() type[%d] pipeline state %s pos %lf",(int)type,
 			   gst_element_state_get_name(GST_STATE(interfacePlayerPriv->gstPrivateContext->pipeline)), pos);

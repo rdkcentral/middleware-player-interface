@@ -573,6 +573,16 @@ TEST_F(InterfacePlayerTests, GstApisAreRejectedWhenLifecycleGateIsClosed)
 	MonitorAV(mInterfaceGstPlayer);
 	EXPECT_TRUE(mPlayerContext->pendingPlayState);
 
+	GstElement videoDec = {.object = {.name = (gchar *)"testvideodec"}};
+	mPlayerContext->video_dec = &videoDec;
+	bool isPlaying = false;
+	EXPECT_EQ(nullptr, mInterfaceGstPlayer->GetVideoPlaybackQuality());
+	EXPECT_FALSE(mInterfaceGstPlayer->StopBuffering(true, isPlaying));
+	EXPECT_FALSE(isPlaying);
+	EXPECT_EQ(0UL, mInterfaceGstPlayer->GetCCDecoderHandle());
+	EXPECT_FALSE(mInterfaceGstPlayer->SetPlayBackRate(2.0));
+	mPlayerContext->video_dec = nullptr;
+
 	mPlayerContext->pipeline = nullptr;
 	mPlayerContext->positionQuery = nullptr;
 	mPlayerContext->stream[eGST_MEDIATYPE_VIDEO].sinkbin = nullptr;
@@ -1391,6 +1401,7 @@ TEST_F(InterfacePlayerTests, GstResetFirstFrame)
  */
 TEST_F(InterfacePlayerTests, GstGetVideoPlaybackQuality_StatsNull)
 {
+	EnableGstHandlerControl();
 	GstElement video_sink{};
 	mPlayerContext->video_sink = &video_sink;
 	GstElement video_dec{};
@@ -1437,6 +1448,7 @@ TEST_F(InterfacePlayerTests, GstGetVideoPlaybackQuality_StatsNull)
  */
 TEST_F(InterfacePlayerTests, GetVideoPlaybackQuality_NoStatsCallDuringStateTransition)
 {
+	EnableGstHandlerControl();
 	GstElement gst_element_pipeline{};
 	gst_element_pipeline.object.name = (gchar *)"testpipeline";
 	mPlayerContext->pipeline = &gst_element_pipeline;
@@ -1466,6 +1478,7 @@ TEST_F(InterfacePlayerTests, GetVideoPlaybackQuality_NoStatsCallDuringStateTrans
  */
 TEST_F(InterfacePlayerTests, GetVideoPlaybackQuality_NoStatsCallAtReadyState)
 {
+	EnableGstHandlerControl();
 	GstElement gst_element_pipeline{};
 	gst_element_pipeline.object.name = (gchar *)"testpipeline";
 	mPlayerContext->pipeline = &gst_element_pipeline;
@@ -1495,6 +1508,7 @@ TEST_F(InterfacePlayerTests, GetVideoPlaybackQuality_NoStatsCallAtReadyState)
  */
 TEST_F(InterfacePlayerTests, GetVideoPlaybackQuality_NoStatsCallAtNullState)
 {
+	EnableGstHandlerControl();
 	GstElement gst_element_pipeline{};
 	gst_element_pipeline.object.name = (gchar *)"testpipeline";
 	mPlayerContext->pipeline = &gst_element_pipeline;
@@ -1524,6 +1538,7 @@ TEST_F(InterfacePlayerTests, GetVideoPlaybackQuality_NoStatsCallAtNullState)
  */
 TEST_F(InterfacePlayerTests, GetVideoPlaybackQuality_NoStatsCallAtVoidPendingState)
 {
+	EnableGstHandlerControl();
 	GstElement gst_element_pipeline{};
 	gst_element_pipeline.object.name = (gchar *)"testpipeline";
 	mPlayerContext->pipeline = &gst_element_pipeline;
@@ -1554,6 +1569,7 @@ TEST_F(InterfacePlayerTests, GetVideoPlaybackQuality_NoStatsCallAtVoidPendingSta
  */
 TEST_F(InterfacePlayerTests, GetVideoPlaybackQuality_NoStatsCallWhenElementIsNull)
 {
+	EnableGstHandlerControl();
 	GstElement gst_element_pipeline{};
 	gst_element_pipeline.object.name = (gchar *)"testpipeline";
 	mPlayerContext->pipeline = &gst_element_pipeline;
@@ -1584,6 +1600,7 @@ TEST_F(InterfacePlayerTests, GetVideoPlaybackQuality_NoStatsCallWhenElementIsNul
  */
 TEST_F(InterfacePlayerTests, GetVideoPlaybackQuality_PlayingState)
 {
+	EnableGstHandlerControl();
 	GstElement video_sink{};
 	mPlayerContext->video_sink = &video_sink;
 	GstElement video_dec{};
@@ -1640,6 +1657,7 @@ TEST_F(InterfacePlayerTests, GetVideoPlaybackQuality_PlayingState)
  */
 TEST_F(InterfacePlayerTests, GetVideoPlaybackQuality_PlayingStateWithRenderedNull)
 {
+	EnableGstHandlerControl();
 	GstElement video_sink{};
 	mPlayerContext->video_sink = &video_sink;
 	GstElement video_dec{};
@@ -1693,6 +1711,7 @@ TEST_F(InterfacePlayerTests, GetVideoPlaybackQuality_PlayingStateWithRenderedNul
  */
 TEST_F(InterfacePlayerTests, GetVideoPlaybackQuality_PlayingStateWithDroppedNull)
 {
+	EnableGstHandlerControl();
 	GstElement video_sink{};
 	mPlayerContext->video_sink = &video_sink;
 	GstElement video_dec{};
@@ -1746,6 +1765,7 @@ TEST_F(InterfacePlayerTests, GetVideoPlaybackQuality_PlayingStateWithDroppedNull
  */
 TEST_F(InterfacePlayerTests, GetVideoPlaybackQuality_PlayingStateWithRenderedAndDroppedNull)
 {
+	EnableGstHandlerControl();
 	GstElement video_sink{};
 	mPlayerContext->video_sink = &video_sink;
 	GstElement video_dec{};
@@ -1798,6 +1818,7 @@ TEST_F(InterfacePlayerTests, GetVideoPlaybackQuality_PlayingStateWithRenderedAnd
  */
 TEST_F(InterfacePlayerTests, GetVideoPlaybackQuality_PausedState)
 {
+	EnableGstHandlerControl();
 	GstElement video_sink{};
 	mPlayerContext->video_sink = &video_sink;
 	GstElement video_dec{};
@@ -1854,6 +1875,7 @@ TEST_F(InterfacePlayerTests, GetVideoPlaybackQuality_PausedState)
  */
 TEST_F(InterfacePlayerTests, GetVideoPlaybackQuality_StateChangeFailure)
 {
+	EnableGstHandlerControl();
 	GstElement gst_element_pipeline{};
 	gst_element_pipeline.object.name = (gchar *)"testpipeline";
 	mPlayerContext->pipeline = &gst_element_pipeline;
@@ -1884,6 +1906,7 @@ TEST_F(InterfacePlayerTests, GetVideoPlaybackQuality_StateChangeFailure)
  */
 TEST_F(InterfacePlayerTests, GetVideoPlaybackQuality_StateChangeNoPreroll)
 {
+	EnableGstHandlerControl();
 	GstElement gst_element_pipeline{};
 	gst_element_pipeline.object.name = (gchar *)"testpipeline";
 	mPlayerContext->pipeline = &gst_element_pipeline;
@@ -2115,6 +2138,7 @@ TEST_F(InterfacePlayerTests, GstSetVideoRectangle_VideoSinkNull)
 
 TEST_F(InterfacePlayerTests, StopBuffering_ForceStopTrue)
 {
+	EnableGstHandlerControl();
 	bool isPlaying = false;
 	bool forceStop = true;
 
@@ -2133,6 +2157,7 @@ TEST_F(InterfacePlayerTests, StopBuffering_ForceStopTrue)
 
 TEST_F(InterfacePlayerTests, StopBuffering_EnoughData)
 {
+	EnableGstHandlerControl();
 	bool isPlaying = false;
 	bool forceStop = false;
 
@@ -2157,6 +2182,7 @@ TEST_F(InterfacePlayerTests, StopBuffering_EnoughData)
 
 TEST_F(InterfacePlayerTests, StopBuffering_NotEnoughData)
 {
+	EnableGstHandlerControl();
 	bool isPlaying = false;
 	bool forceStop = false;
 
@@ -2175,6 +2201,7 @@ TEST_F(InterfacePlayerTests, StopBuffering_NotEnoughData)
 
 TEST_F(InterfacePlayerTests, StopBuffering_GstElementGetStateFailure)
 {
+	EnableGstHandlerControl();
 	bool isPlaying = false;
 	bool forceStop = false;
 
@@ -3663,6 +3690,7 @@ TEST_F(InterfacePlayerTests, DisableDecoderHandleNotified)
 
 TEST_F(InterfacePlayerTests, SignalSubtitleClock_PadPushFail)
 {
+	EnableGstHandlerControl();
 	gint64 vPTS = 90000; // 1 second in 90KHz clock
 	bool state = false;
 	GstElement gst_element_pipeline = {.object = {.name = (gchar *)"pipeline"}};
@@ -3692,6 +3720,7 @@ TEST_F(InterfacePlayerTests, SignalSubtitleClock_PadPushFail)
 
 TEST_F(InterfacePlayerTests, SignalSubtitleClock_NonPlayingState)
 {
+	EnableGstHandlerControl();
 	gint64 vPTS = 90000; // 1 second in 90KHz clock
 	bool state = false;
 	GstElement gst_element_pipeline = {.object = {.name = (gchar *)"pipeline"}};
@@ -3711,6 +3740,7 @@ TEST_F(InterfacePlayerTests, SignalSubtitleClock_NonPlayingState)
 
 TEST_F(InterfacePlayerTests, SignalSubtitleClock_Null)
 {
+	EnableGstHandlerControl();
 	gint64 vPTS = 90000; // 1 second in 90KHz clock
 	bool state = false;
 	GstElement gst_element_pipeline = {.object = {.name = (gchar *)"pipeline"}};
@@ -3745,6 +3775,7 @@ TEST_F(InterfacePlayerTests, SignalSubtitleClock_Null)
 
 TEST_F(InterfacePlayerTests, FlushTrack_VideoType)
 {
+	EnableGstHandlerControl();
 	int mediaType = eGST_MEDIATYPE_VIDEO;
 	double pos = 10.0;
 	double audioDelta = 0.0;
