@@ -534,6 +534,11 @@ class InterfacePlayerRDK
         	 */
         	void SetVolumeOrMuteUnMute(void);
         	/**
+        	 * @fn SetVolumeOrMuteUnMuteLocked
+        	 * @brief Applies volume and mute to the audio sink. The caller must hold the audio teardown guard.
+        	 */
+        	void SetVolumeOrMuteUnMuteLocked(void);
+        	/**
         	 * @brief Sets the audio volume.
         	 * @param[in] volume The volume level to set.
         	 */
