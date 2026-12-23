@@ -283,7 +283,7 @@ public:
 	bool audioMuted;                                                                         /**< Audio mute status. */
 	std::mutex volumeMuteMutex;                                                      /**< Mutex to ensure setVolumeOrMuteUnMute is thread-safe. */
 	bool subtitleMuted;                                                                      /**< Subtitle mute status. */
-	bool setSubtitlePending;                                                         /**< true to delay subtitle setting until gstreamer pipeline ready. */
+	GstElement *setSubtitlePendingSink;                                                        /**< Sink whose subtitle unmute is deferred until pipeline ready; NULL if none. Non-owning, compared by identity only. */
 	double audioVolume;                                                                      /**< Audio volume. */
 	guint eosCallbackIdleTaskId;                                             /**< ID of idle handler created for notifying EOS event. */
 	std::atomic<bool> eosCallbackIdleTaskPending;            /**< Set if any eos callback is pending. */

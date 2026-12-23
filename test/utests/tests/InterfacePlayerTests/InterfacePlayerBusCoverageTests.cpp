@@ -447,12 +447,26 @@ TEST_F(InterfacePlayerBusCoverageTests, BusMessage_PlayingWithSubtitlePending_Un
 {
 	CreatePipelineForBus();
 	mPlayerContext->subtitle_sink = &mSubtitleSink;
-	mPlayerContext->setSubtitlePending = true;
+	mPlayerContext->setSubtitlePendingSink = &mSubtitleSink;
 	mPlayerContext->subtitleMuted = false;
 
 	SendBusStateChange(&mPipeline, GST_STATE_PAUSED, GST_STATE_PLAYING);
 
-	EXPECT_FALSE(mPlayerContext->setSubtitlePending);
+	EXPECT_EQ(mPlayerContext->setSubtitlePendingSink, nullptr);
+}
+
+TEST_F(InterfacePlayerBusCoverageTests, BusMessage_PlayingWithPendingSubtitleForOtherSink_LeavesPendingSet)
+{
+	// A pending unmute recorded for a sink that is no longer the current subtitle sink must not be applied to the replacement.
+	GstElement mOldSubtitleSink = {.object = {.name = (gchar *)"oldsubtitlesink"}};
+	CreatePipelineForBus();
+	mPlayerContext->subtitle_sink = &mSubtitleSink;
+	mPlayerContext->setSubtitlePendingSink = &mOldSubtitleSink;
+	mPlayerContext->subtitleMuted = false;
+
+	SendBusStateChange(&mPipeline, GST_STATE_PAUSED, GST_STATE_PLAYING);
+
+	EXPECT_EQ(mPlayerContext->setSubtitlePendingSink, &mOldSubtitleSink);
 }
 
 TEST_F(InterfacePlayerBusCoverageTests, BusMessage_SourceElementNullToReady_CompletesSourcePadPath)

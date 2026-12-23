@@ -135,16 +135,17 @@ static void ReleaseSubtitleElements(GstPlayerPriv *priv)
 /**
  * @brief Applies a subtitle unmute that was deferred until the pipeline was ready.
  *
- * Runs under the subtitle teardown guard. If a teardown of any track blocks the guard, the flag stays set and the
+ * Runs under the subtitle teardown guard. Only the sink the unmute was deferred for is unmuted; a replacement sink
+ * keeps its own mute state. If a teardown of any track blocks the guard, the pending sink stays set and the
  * caller retries when that teardown finishes.
  */
 static void ApplyPendingSubtitleUnmute(GstPlayerPriv *priv)
 {
 	RialtoSinkSetGuard guard(priv);
-	if (guard.valid() && priv->subtitle_sink && priv->setSubtitlePending && !priv->subtitleMuted)
+	if (guard.valid() && priv->subtitle_sink && priv->setSubtitlePendingSink == priv->subtitle_sink && !priv->subtitleMuted)
 	{
 		g_object_set(priv->subtitle_sink, "mute", FALSE, NULL);
-		priv->setSubtitlePending = false;
+		priv->setSubtitlePendingSink = NULL;
 	}
 }
 
@@ -365,7 +366,7 @@ total_bytes(0), n_audio(0), current_audio(0),
 periodicProgressCallbackIdleTaskId(GST_TASK_ID_INVALID),
 bufferingTimeoutTimerId(GST_TASK_ID_INVALID), video_dec(NULL), audio_dec(NULL), TaskControlMutex(), timerContext(std::make_shared<PlayerTimerContext>()), firstProgressCallbackIdleTask("FirstProgressCallback"),
 video_sink(NULL), audio_sink(NULL), subtitle_sink(NULL), task_pool(NULL),
-rate(GST_NORMAL_PLAY_RATE), zoom(GST_VIDEO_ZOOM_NONE), videoMuted(false), audioMuted(false), volumeMuteMutex(), subtitleMuted(true), setSubtitlePending(false),
+rate(GST_NORMAL_PLAY_RATE), zoom(GST_VIDEO_ZOOM_NONE), videoMuted(false), audioMuted(false), volumeMuteMutex(), subtitleMuted(true), setSubtitlePendingSink(NULL),
 audioVolume(1.0), eosCallbackIdleTaskId(GST_TASK_ID_INVALID), eosCallbackIdleTaskPending(false),
 firstFrameReceived(false), pendingPlayState(false), decoderHandleNotified(false),
 firstFrameCallbackIdleTaskId(GST_TASK_ID_INVALID), firstFrameCallbackIdleTaskPending(false),
@@ -411,6 +412,7 @@ GstPlayerPriv::~GstPlayerPriv()
 	g_clear_object(&audio_sink);
 	PlayerCCManager::InvalidateHandleIfExists(subtitle_sink);
 	g_clear_object(&subtitle_sink);
+	setSubtitlePendingSink = NULL;
 	g_clear_object(&task_pool);
 	for (int i = 0; i < GST_TRACK_COUNT; i++)
 	{
@@ -1801,6 +1803,7 @@ void InterfacePlayerRDK::TearDownStream(int type)
 		// The CC manager may hold this sink as its control handle; drop it before the sink is released.
 		PlayerCCManager::InvalidateHandleIfExists(interfacePlayerPriv->gstPrivateContext->subtitle_sink);
 		g_clear_object(&interfacePlayerPriv->gstPrivateContext->subtitle_sink);
+		interfacePlayerPriv->gstPrivateContext->setSubtitlePendingSink = NULL;
 		pthread_mutex_lock(&stream->sourceLock);
 		if (stream->sinkbin)
 		{
@@ -2759,6 +2762,7 @@ void InterfacePlayerRDK::SetupClosedCaptionControlStream()
 		MW_LOG_ERR("subtitle_sink already assigned");
 		PlayerCCManager::InvalidateHandleIfExists(privatePlayer->gstPrivateContext->subtitle_sink);
 		g_clear_object(&privatePlayer->gstPrivateContext->subtitle_sink);
+		privatePlayer->gstPrivateContext->setSubtitlePendingSink = NULL;
 	}
 	if (stream->source)
 	{
@@ -2984,11 +2988,22 @@ int InterfacePlayerRDK::SetupStream(int streamId,  void *playerInstance, std::st
 
 				gst_element_sync_state_with_parent(stream->source);
 				gst_element_sync_state_with_parent(stream->sinkbin);
+				bool sinkPublished = false;
 				{
-					// The sink and its pending-unmute flag are published together, under the teardown lock
+					// The sink and its pending-unmute flag are published together, under the teardown lock. A teardown
+					// may already have cleared the bin, so it is checked under the lock before it is referenced.
 					std::lock_guard<std::mutex> publishLock(interfacePlayerPriv->gstPrivateContext->mTeardownMutex);
-					interfacePlayerPriv->gstPrivateContext->subtitle_sink = GST_ELEMENT(gst_object_ref(stream->sinkbin));
-					interfacePlayerPriv->gstPrivateContext->setSubtitlePending = true;
+					if (stream->sinkbin)
+					{
+						interfacePlayerPriv->gstPrivateContext->subtitle_sink = GST_ELEMENT(gst_object_ref(stream->sinkbin));
+						interfacePlayerPriv->gstPrivateContext->setSubtitlePendingSink = interfacePlayerPriv->gstPrivateContext->subtitle_sink;
+						sinkPublished = true;
+					}
+				}
+				if (!sinkPublished)
+				{
+					MW_LOG_ERR("Subtec subtitle bin was removed during setup");
+					return -1;
 				}
 				return 0;
 			}
