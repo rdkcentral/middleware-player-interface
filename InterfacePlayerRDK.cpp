@@ -94,26 +94,23 @@ private:
 /**
  * @brief Releases the subtitle elements of a failed Rialto subtitle setup.
  *
- * The elements are detached from the stream under the teardown lock, so exactly one party releases them: this
- * rollback or a concurrent teardown. mTeardownInProgress is set for the duration, so guarded subtitle setters skip
- * the sink while the elements are being released.
+ * Takes the same stream sourceLock as TearDownStream, so a teardown and this rollback never handle the elements at
+ * the same time. The elements are detached from the stream under the teardown lock, so only this rollback releases them.
  */
 static void ReleaseSubtitleElements(GstPlayerPriv *priv)
 {
+	gst_media_stream *stream = &priv->stream[eGST_MEDIATYPE_SUBTITLE];
 	GstElement *bin = nullptr;
 	GstElement *src = nullptr;
-	bool wasInProgress = false;
+	pthread_mutex_lock(&stream->sourceLock);
 	{
 		std::lock_guard<std::mutex> lock(priv->mTeardownMutex);
-		wasInProgress = priv->mTeardownInProgress;
-		priv->mTeardownInProgress = true;
-		gst_media_stream *stream = &priv->stream[eGST_MEDIATYPE_SUBTITLE];
 		bin = stream->sinkbin;
 		stream->sinkbin = nullptr;
 		src = stream->source;
 		stream->source = nullptr;
 	}
-	// The state change runs without the lock, since the bus sync handler takes it
+	// The state changes run without the teardown mutex, since the bus sync handler takes it
 	if (bin)
 	{
 		gst_element_set_state(bin, GST_STATE_NULL);
@@ -132,8 +129,23 @@ static void ReleaseSubtitleElements(GstPlayerPriv *priv)
 		}
 		gst_object_unref(src);
 	}
-	std::lock_guard<std::mutex> lock(priv->mTeardownMutex);
-	priv->mTeardownInProgress = wasInProgress;
+	pthread_mutex_unlock(&stream->sourceLock);
+}
+
+/**
+ * @brief Applies a subtitle unmute that was deferred until the pipeline was ready.
+ *
+ * Runs under the subtitle teardown guard. If a teardown of any track blocks the guard, the flag stays set and the
+ * caller retries when that teardown finishes.
+ */
+static void ApplyPendingSubtitleUnmute(GstPlayerPriv *priv)
+{
+	RialtoSinkSetGuard guard(priv);
+	if (guard.valid() && priv->subtitle_sink && priv->setSubtitlePending && !priv->subtitleMuted)
+	{
+		g_object_set(priv->subtitle_sink, "mute", FALSE, NULL);
+		priv->setSubtitlePending = false;
+	}
 }
 
 /* RDKPerf scope recorded only while this player's tune is profiled (or PLAYER_RDKPERF_ALWAYS=1) */
@@ -769,10 +781,15 @@ void InterfacePlayerRDK::ConfigurePipeline(StreamCodecInfo&& codecInfo,
 		}
 	}
 
+	bool contextAborted = false;
 	{
 		// Scoped so the teardown mutex is released before the pipeline state changes below
 		RialtoSinkSetGuard contextGuard(interfacePlayerPriv->gstPrivateContext);
-		if (interfacePlayerPriv->gstPrivateContext->usingRialtoSink && contextGuard.valid())
+		if (interfacePlayerPriv->gstPrivateContext->usingRialtoSink && !contextGuard.valid())
+		{
+			contextAborted = true;
+		}
+		else if (interfacePlayerPriv->gstPrivateContext->usingRialtoSink)
 		{
 			MW_LOG_INFO("RialtoSink subtitle_sink = %p ",interfacePlayerPriv->gstPrivateContext->subtitle_sink);
 			GstContext *context = gst_context_new("streams-info", false);
@@ -788,6 +805,13 @@ void InterfacePlayerRDK::ConfigurePipeline(StreamCodecInfo&& codecInfo,
 			gst_element_set_context(GST_ELEMENT(interfacePlayerPriv->gstPrivateContext->pipeline), context);
 			gst_context_unref(context);
 		}
+	}
+	if (contextAborted)
+	{
+		MW_LOG_ERR("InterfacePlayerRDK::ConfigurePipeline: teardown in progress, streams-info not published, configuration aborted");
+		std::lock_guard<std::mutex> bufferingLock(interfacePlayerPriv->gstPrivateContext->bufferingTimeoutMutex);
+		interfacePlayerPriv->gstPrivateContext->bufferingTimeoutControl.disable();
+		return;
 	}
 
 	if (interfacePlayerPriv->gstPrivateContext->pauseOnStartPlayback && GST_NORMAL_PLAY_RATE == interfacePlayerPriv->gstPrivateContext->rate)
@@ -1824,6 +1848,7 @@ void InterfacePlayerRDK::TearDownStream(int type)
 	}
 	interfacePlayerPriv->gstPrivateContext->mTeardownCV.notify_all();
 	MW_LOG_MIL("InterfacePlayerRDK::TearDownStream: exit mediaType = %d", mediaType);
+	ApplyPendingSubtitleUnmute(interfacePlayerPriv->gstPrivateContext);
 }
 
 void InterfacePlayerRDK::Stop(bool keepLastFrame)
@@ -2894,7 +2919,10 @@ int InterfacePlayerRDK::SetupStream(int streamId,  void *playerInstance, std::st
 					stream->sourceConfigured = false;
 					return -1;
 				}
-				stream->source = GST_ELEMENT(gst_object_ref_sink(appsrc));
+				{
+					std::lock_guard<std::mutex> publishLock(interfacePlayerPriv->gstPrivateContext->mTeardownMutex);
+					stream->source = GST_ELEMENT(gst_object_ref_sink(appsrc));
+				}
 
 				gst_bin_add(GST_BIN(interfacePlayerPriv->gstPrivateContext->pipeline), stream->source);
 				gst_bin_add(GST_BIN(interfacePlayerPriv->gstPrivateContext->pipeline), stream->sinkbin);
@@ -2942,7 +2970,10 @@ int InterfacePlayerRDK::SetupStream(int streamId,  void *playerInstance, std::st
 				stream->sinkbin = GST_ELEMENT(gst_object_ref_sink(stream->sinkbin));	/* Retain a counted reference to sinkbin. */
 				g_object_set(G_OBJECT(stream->sinkbin), "sync", FALSE, NULL);
 
-				stream->source = GST_ELEMENT(gst_object_ref_sink(InterfacePlayerRDK_GetAppSrc(pInterfacePlayerRDK, eGST_MEDIATYPE_SUBTITLE)));
+				{
+					std::lock_guard<std::mutex> publishLock(interfacePlayerPriv->gstPrivateContext->mTeardownMutex);
+					stream->source = GST_ELEMENT(gst_object_ref_sink(InterfacePlayerRDK_GetAppSrc(pInterfacePlayerRDK, eGST_MEDIATYPE_SUBTITLE)));
+				}
 				gst_bin_add_many(GST_BIN(interfacePlayerPriv->gstPrivateContext->pipeline), stream->source, stream->sinkbin, NULL);		/* Add source and sink to the current pipeline */
 
 				if (!gst_element_link_many(stream->source, stream->sinkbin, NULL))			/* forms a GstElement link chain; linking stream->source to stream->sinkbin */
@@ -3037,7 +3068,10 @@ int InterfacePlayerRDK::SetupStream(int streamId,  void *playerInstance, std::st
 			{
 				MW_LOG_INFO("Created rialtomseaudiosink : %s",GST_ELEMENT_NAME(audSink));
 				g_object_set(stream->sinkbin, "audio-sink", audSink, NULL);
-				interfacePlayerPriv->gstPrivateContext->audio_sink = GST_ELEMENT(gst_object_ref(audSink));
+				{
+					std::lock_guard<std::mutex> publishLock(interfacePlayerPriv->gstPrivateContext->mTeardownMutex);
+					interfacePlayerPriv->gstPrivateContext->audio_sink = GST_ELEMENT(gst_object_ref(audSink));
+				}
 			}
 			else
 			{
@@ -3520,8 +3554,8 @@ void InterfacePlayerRDK::GetVideoSize(int &width, int &height)
 
 void InterfacePlayerRDK::SetSubtitleMute(bool muted)
 {
-	interfacePlayerPriv->gstPrivateContext->subtitleMuted = muted;
 	RialtoSinkSetGuard guard(interfacePlayerPriv->gstPrivateContext);
+	interfacePlayerPriv->gstPrivateContext->subtitleMuted = muted;
 	if (!guard.valid())
 	{
 		MW_LOG_INFO("SetSubtitleMute: teardown in progress, subtitle_sink not updated");
@@ -5187,12 +5221,7 @@ static gboolean bus_message(GstBus * bus, GstMessage * msg, InterfacePlayerRDK *
 				// Set subtitle state now we know pipeline is ready
 				// Checked and cleared under the subtitle teardown lock, so a replacement sink's flag is not lost.
 				// The unmute is written directly: SetSubtitleMute() takes the same lock.
-				RialtoSinkSetGuard pendingGuard(privatePlayer->gstPrivateContext);
-				if (pendingGuard.valid() && privatePlayer->gstPrivateContext->subtitle_sink && privatePlayer->gstPrivateContext->setSubtitlePending && !privatePlayer->gstPrivateContext->subtitleMuted)
-				{
-					g_object_set(privatePlayer->gstPrivateContext->subtitle_sink, "mute", FALSE, NULL);
-					privatePlayer->gstPrivateContext->setSubtitlePending = false;
-				}
+				ApplyPendingSubtitleUnmute(privatePlayer->gstPrivateContext);
 			}
 			//this code should be handled as part of IARM modification
 			if ((NULL != msg->src) && GstPlayer_isVideoOrAudioDecoder(GST_OBJECT_NAME(msg->src), pInterfacePlayerRDK))
@@ -5778,7 +5807,10 @@ static GstBusSyncReply bus_sync_handler(GstBus * bus, GstMessage * msg, Interfac
 				{
 					if((gst_StartsWith(GST_OBJECT_NAME(msg->src), "rialtomseaudiosink")))
 					{
-						gst_object_replace((GstObject **)&privatePlayer->gstPrivateContext->audio_sink, msg->src);
+						{
+							std::lock_guard<std::mutex> publishLock(privatePlayer->gstPrivateContext->mTeardownMutex);
+							gst_object_replace((GstObject **)&privatePlayer->gstPrivateContext->audio_sink, msg->src);
+						}
 						pInterfacePlayerRDK->SetVolumeOrMuteUnMute();
 					}
 					else

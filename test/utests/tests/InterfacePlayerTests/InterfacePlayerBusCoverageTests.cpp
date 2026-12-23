@@ -504,7 +504,7 @@ TEST_F(InterfacePlayerBusCoverageTests, BusMessage_RialtoMseSinkNullToReadyDurin
 	mSoc->handleErrors = false;
 	mPlayerContext->mTeardownInProgress = true;
 
-	GstElement sink = {.object = {.name = (gchar *)"rialtomsevideosink"}};
+	GstElement sink = {.object = {.name = (gchar *)"rialtomsevideosink", .parent = GST_OBJECT(&mPipeline)}};
 	SendBusStateChange(&sink, GST_STATE_NULL, GST_STATE_READY);
 
 	EXPECT_EQ(mSignalHandlers.count("buffer-underflow-callback"), 0u);
