@@ -1635,9 +1635,6 @@ TEST_F(InterfacePlayerGapFillTests, ConfigurePipeline_SubtitleFormatSet)
 
 TEST_F(InterfacePlayerGapFillTests, SignalSubtitleClock_InvalidFormatReturnsFalse)
 {
-	// Element references are taken under the teardown lock; the fake returns NULL unless told otherwise
-	EXPECT_CALL(*g_mockGStreamer, gst_object_ref(_)).WillRepeatedly(testing::ReturnArg<0>());
-	EXPECT_CALL(*g_mockGStreamer, gst_object_unref(_)).Times(AnyNumber());
 	mPlayerContext->stream[eGST_MEDIATYPE_SUBTITLE].format = GST_FORMAT_INVALID;
 	EXPECT_FALSE(mInterfaceGstPlayer->SignalSubtitleClock(90000, false));
 }

@@ -69,10 +69,6 @@ void g_object_set(gpointer object, const gchar *first_property_name, ...)
             {
                 g_mockGLib->g_object_set(object, property_name, va_arg(args_list, char *));
             }
-            else if ((strcmp(property_name, "pts-offset") == 0))
-            {
-                g_mockGLib->g_object_set(object, property_name, va_arg(args_list, guint64));
-            }
             else if ((strcmp(property_name, "volume") == 0) || (strcmp(property_name, "stream-volume") == 0))
             {
                 g_mockGLib->g_object_set(object, property_name, va_arg(args_list, double));

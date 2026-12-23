@@ -341,8 +341,6 @@ class InterfacePlayerRDK
         	* @return True if the pipeline is created successfully, false otherwise.
         	*/
         	bool CreatePipeline(const char *pipelineName, int PipelinePriority);
-        	/* Caller must hold mMutex (the lifecycle lock); used by ConfigurePipeline and Stop */
-        	bool CreatePipelineLocked(const char *pipelineName, int PipelinePriority);
 		/**
         	* @brief Sets the player name.
         	*
@@ -433,11 +431,6 @@ class InterfacePlayerRDK
         	 * @param[in] muted true to mute subtitle otherwise false
         	 */
         	void SetSubtitleMute(bool mute);
-        	/**
-        	 * @fn ApplyPendingSubtitleUnmute
-        	 * @retval true if the pending unmute is complete (applied, or superseded by a user mute), false to retry later
-        	 */
-        	bool ApplyPendingSubtitleUnmute();
         	/**
         	 * @fn GetPositionMilliseconds
         	 * @retval playback position in MS
@@ -535,11 +528,6 @@ class InterfacePlayerRDK
         	 * @brief Sets the audio volume or mute/unmute.
         	 */
         	void SetVolumeOrMuteUnMute(void);
-        	/**
-        	 * @fn SetVolumeOrMuteUnMuteLocked
-        	 * @brief Applies volume and mute to the audio sink. The caller must hold the audio teardown guard.
-        	 */
-        	void SetVolumeOrMuteUnMuteLocked(void);
         	/**
         	 * @brief Sets the audio volume.
         	 * @param[in] volume The volume level to set.
@@ -726,8 +714,6 @@ class InterfacePlayerRDK
         	 * @brief Destroys the GStreamer pipeline.
         	 */
         	void DestroyPipeline();
-        	/* Caller must hold mMutex (the lifecycle lock); used by Stop and CreatePipelineLocked */
-        	void DestroyPipelineLocked();
         	/**
         	 * @brief Stops the GStreamer pipeline.
         	 *

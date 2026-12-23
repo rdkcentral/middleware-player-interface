@@ -752,6 +752,20 @@ void gst_task_set_pool(GstTask *task, GstTaskPool *pool)
 	TRACE_FUNC();
 }
 
+gboolean gst_object_has_as_ancestor(GstObject *object, GstObject *ancestor)
+{
+	TRACE_FUNC();
+	// Same contract as GStreamer: TRUE when ancestor is a strict parent (at any depth) of object
+	for (GstObject *parent = GST_OBJECT_PARENT(object); parent != nullptr; parent = GST_OBJECT_PARENT(parent))
+	{
+		if (parent == ancestor)
+		{
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
 gpointer gst_object_ref_sink(gpointer object)
 {
 	TRACE_FUNC_ARG("%p\n",object);

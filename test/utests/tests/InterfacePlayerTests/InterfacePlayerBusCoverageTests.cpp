@@ -475,21 +475,22 @@ TEST_F(InterfacePlayerBusCoverageTests, BusMessage_RialtoMseVideoSinkNullToReady
 	mPlayerContext->usingRialtoSink = false;
 	mSoc->handleErrors = false;
 
-	// A sink in the pipeline has a parent; the handler is only connected to sinks that are still parented
+	// The sink is inside the current pipeline, so the connect is allowed
 	GstElement sink = {.object = {.name = (gchar *)"rialtomsevideosink", .parent = GST_OBJECT(&mPipeline)}};
 	SendBusStateChange(&sink, GST_STATE_NULL, GST_STATE_READY);
 
 	EXPECT_EQ(mSignalHandlers.count("buffer-underflow-callback"), 1u);
 }
 
-// A queued NULL->READY message from a sink already removed from the pipeline (no parent) must not connect handlers
-TEST_F(InterfacePlayerBusCoverageTests, BusMessage_RialtoMseVideoSinkNullToReadyWithoutParent_SkipsUnderflowConnect)
+// A queued READY from a sink in a detached bin (parented, but not under the current pipeline) must not get handlers
+TEST_F(InterfacePlayerBusCoverageTests, BusMessage_RialtoMseVideoSinkInDetachedBin_SkipsUnderflowConnect)
 {
 	CreatePipelineForBus();
 	mPlayerContext->usingRialtoSink = false;
 	mSoc->handleErrors = false;
 
-	GstElement sink = {.object = {.name = (gchar *)"rialtomsevideosink", .parent = nullptr}};
+	GstElement detachedBin = {.object = {.name = (gchar *)"detachedBin"}};
+	GstElement sink = {.object = {.name = (gchar *)"rialtomsevideosink", .parent = GST_OBJECT(&detachedBin)}};
 	SendBusStateChange(&sink, GST_STATE_NULL, GST_STATE_READY);
 
 	EXPECT_EQ(mSignalHandlers.count("buffer-underflow-callback"), 0u);
@@ -501,13 +502,13 @@ TEST_F(InterfacePlayerBusCoverageTests, BusMessage_RialtoMseSinkNullToReadyDurin
 	CreatePipelineForBus();
 	mPlayerContext->usingRialtoSink = false;
 	mSoc->handleErrors = false;
-	mPlayerContext->mTeardownDepth[eGST_MEDIATYPE_VIDEO] = 1;
+	mPlayerContext->mTeardownInProgress = true;
 
 	GstElement sink = {.object = {.name = (gchar *)"rialtomsevideosink"}};
 	SendBusStateChange(&sink, GST_STATE_NULL, GST_STATE_READY);
 
 	EXPECT_EQ(mSignalHandlers.count("buffer-underflow-callback"), 0u);
-	mPlayerContext->mTeardownDepth[eGST_MEDIATYPE_VIDEO] = 0;
+	mPlayerContext->mTeardownInProgress = false;
 }
 
 TEST_F(InterfacePlayerBusCoverageTests, BusMessage_VideoDecoderNullToReadyWithoutHandleErrors_ConnectsDecodeErrorCallback)
