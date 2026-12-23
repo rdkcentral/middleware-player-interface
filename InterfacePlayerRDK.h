@@ -341,6 +341,8 @@ class InterfacePlayerRDK
         	* @return True if the pipeline is created successfully, false otherwise.
         	*/
         	bool CreatePipeline(const char *pipelineName, int PipelinePriority);
+        	/* Caller must hold mMutex (the lifecycle lock); used by ConfigurePipeline and Stop */
+        	bool CreatePipelineLocked(const char *pipelineName, int PipelinePriority);
 		/**
         	* @brief Sets the player name.
         	*
@@ -724,6 +726,8 @@ class InterfacePlayerRDK
         	 * @brief Destroys the GStreamer pipeline.
         	 */
         	void DestroyPipeline();
+        	/* Caller must hold mMutex (the lifecycle lock); used by Stop and CreatePipelineLocked */
+        	void DestroyPipelineLocked();
         	/**
         	 * @brief Stops the GStreamer pipeline.
         	 *
