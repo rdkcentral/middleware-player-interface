@@ -355,7 +355,25 @@ public:
 	 * teardown is still releasing its decoder and sink resources. */
 	std::mutex mTeardownMutex;
 	std::condition_variable mTeardownCV;
-	bool mTeardownInProgress = false;
+	/* Per-track teardown depth, indexed by GstMediaType (VIDEO, AUDIO, SUBTITLE). Incremented on entry to
+	 * TearDownStream and decremented on exit, so overlapping teardowns of one track are counted correctly.
+	 * Only protected by mTeardownMutex. */
+	int mTeardownDepth[GST_TRACK_COUNT] = {0, 0, 0};
+	bool isTeardownInProgress(int mediaType) const
+	{
+		return (mediaType >= 0) && (mediaType < GST_TRACK_COUNT) && (mTeardownDepth[mediaType] > 0);
+	}
+	bool isAnyTeardownInProgress() const
+	{
+		for (int i = 0; i < GST_TRACK_COUNT; ++i)
+		{
+			if (mTeardownDepth[i] > 0)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
 
 	bool filterAudioDemuxBuffers; /**< flag to filter audio demux buffers */
 	double seekPosition;              /**< the position to seek the pipeline to in seconds */

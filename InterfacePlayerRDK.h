@@ -429,8 +429,9 @@ class InterfacePlayerRDK
         	/**
         	 * @fn SetSubtitleMute
         	 * @param[in] muted true to mute subtitle otherwise false
+        	 * @retval true if the mute state was applied to the subtitle sink, false if it was only cached
         	 */
-        	void SetSubtitleMute(bool mute);
+        	bool SetSubtitleMute(bool mute);
         	/**
         	 * @fn GetPositionMilliseconds
         	 * @retval playback position in MS

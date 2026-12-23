@@ -487,13 +487,13 @@ TEST_F(InterfacePlayerBusCoverageTests, BusMessage_RialtoMseSinkNullToReadyDurin
 	CreatePipelineForBus();
 	mPlayerContext->usingRialtoSink = false;
 	mSoc->handleErrors = false;
-	mPlayerContext->mTeardownInProgress = true;
+	mPlayerContext->mTeardownDepth[eGST_MEDIATYPE_VIDEO] = 1;
 
 	GstElement sink = {.object = {.name = (gchar *)"rialtomsevideosink"}};
 	SendBusStateChange(&sink, GST_STATE_NULL, GST_STATE_READY);
 
 	EXPECT_EQ(mSignalHandlers.count("buffer-underflow-callback"), 0u);
-	mPlayerContext->mTeardownInProgress = false;
+	mPlayerContext->mTeardownDepth[eGST_MEDIATYPE_VIDEO] = 0;
 }
 
 TEST_F(InterfacePlayerBusCoverageTests, BusMessage_VideoDecoderNullToReadyWithoutHandleErrors_ConnectsDecodeErrorCallback)

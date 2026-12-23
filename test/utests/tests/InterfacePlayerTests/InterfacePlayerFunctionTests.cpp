@@ -1312,6 +1312,8 @@ TEST_F(InterfacePlayerTests, GstSetSubtitlePtsOffset_WithSubtitleSink)
 	GstElement subtitle_sink = {};
 	mPlayerContext->subtitle_sink = &subtitle_sink;
 	std::uint64_t pts_offset = 1000;
+	// The sink receives the offset converted to the 64-bit property value
+	EXPECT_CALL(*g_mockGLib, g_object_set(&subtitle_sink, StrEq("pts-offset"), Matcher<guint64>(1000000))).Times(1);
 	mInterfaceGstPlayer->SetSubtitlePtsOffset(pts_offset);
 }
 
@@ -3109,12 +3111,12 @@ TEST_F(InterfacePlayerTests, SetSubtitleMute_TeardownInProgress_SkipsSinkSet)
 {
 	GstElement subtitle_sink{};
 	mPlayerContext->subtitle_sink = &subtitle_sink;
-	mPlayerContext->mTeardownInProgress = true;
+	mPlayerContext->mTeardownDepth[eGST_MEDIATYPE_SUBTITLE] = 1;
 
 	EXPECT_CALL(*g_mockGLib, g_object_set(_, StrEq("mute"), Matcher<int>(_))).Times(0);
 	mInterfaceGstPlayer->SetSubtitleMute(true);
 	EXPECT_TRUE(mPlayerContext->subtitleMuted);
-	mPlayerContext->mTeardownInProgress = false;
+	mPlayerContext->mTeardownDepth[eGST_MEDIATYPE_SUBTITLE] = 0;
 }
 
 TEST_F(InterfacePlayerTests, SetVideoRectangle_TeardownInProgress_SkipsSinkSet)
@@ -3123,31 +3125,40 @@ TEST_F(InterfacePlayerTests, SetVideoRectangle_TeardownInProgress_SkipsSinkSet)
 	mPlayerConfigParams->enableRectPropertyCfg = true;
 	GstElement video_sink{};
 	mPlayerContext->video_sink = &video_sink;
-	mPlayerContext->mTeardownInProgress = true;
+	mPlayerContext->mTeardownDepth[eGST_MEDIATYPE_VIDEO] = 1;
 
 	EXPECT_CALL(*g_mockGLib, g_object_set(_, StrEq("rectangle"), Matcher<char *>(_))).Times(0);
 	mInterfaceGstPlayer->SetVideoRectangle(10, 20, 1920, 1080);
 	EXPECT_STREQ(mPlayerContext->videoRectangle, "10,20,1920,1080");
-	mPlayerContext->mTeardownInProgress = false;
+	mPlayerContext->mTeardownDepth[eGST_MEDIATYPE_VIDEO] = 0;
 }
 
 TEST_F(InterfacePlayerTests, SetTextStyle_TeardownInProgress_SkipsSinkSet)
 {
 	GstElement subtitle_sink{};
 	mPlayerContext->subtitle_sink = &subtitle_sink;
-	mPlayerContext->mTeardownInProgress = true;
+	mPlayerContext->mTeardownDepth[eGST_MEDIATYPE_SUBTITLE] = 1;
 
 	EXPECT_CALL(*g_mockGLib, g_object_set(&subtitle_sink, StrEq("attribute-values"), Matcher<GstStructure *>(_))).Times(0);
 	EXPECT_FALSE(mInterfaceGstPlayer->SetTextStyle("ffffff"));
-	mPlayerContext->mTeardownInProgress = false;
+	mPlayerContext->mTeardownDepth[eGST_MEDIATYPE_SUBTITLE] = 0;
 }
 
 TEST_F(InterfacePlayerTests, SignalSubtitleClock_TeardownInProgress_ReturnsFalse)
 {
-	mPlayerContext->mTeardownInProgress = true;
+	GstElement gst_element_pipeline = {.object = {.name = (gchar *)"pipeline"}};
+	GstElement gst_element_source = {.object = {.name = (gchar *)"source"}};
+	mPlayerContext->pipeline = &gst_element_pipeline;
+	mPlayerContext->stream[eGST_MEDIATYPE_SUBTITLE].format = GST_FORMAT_SUBTITLE_MP4;
+	mPlayerContext->stream[eGST_MEDIATYPE_SUBTITLE].source = &gst_element_source;
+	mPlayerContext->mTeardownDepth[eGST_MEDIATYPE_SUBTITLE] = 1;
+
+	// With a live source and pipeline, the state query and the pad lookup would run without the guard
+	EXPECT_CALL(*g_mockGStreamer, gst_element_get_state(_, _, _, _)).Times(0);
+	EXPECT_CALL(*g_mockGStreamer, gst_element_get_static_pad(_, _)).Times(0);
 
 	EXPECT_FALSE(mInterfaceGstPlayer->SignalSubtitleClock(90000, false));
-	mPlayerContext->mTeardownInProgress = false;
+	mPlayerContext->mTeardownDepth[eGST_MEDIATYPE_SUBTITLE] = 0;
 }
 
 TEST_F(InterfacePlayerTests, SetSubtitlePtsOffset_TeardownInProgress_SkipsSinkSet)
@@ -3155,11 +3166,11 @@ TEST_F(InterfacePlayerTests, SetSubtitlePtsOffset_TeardownInProgress_SkipsSinkSe
 	GstElement subtitle_sink{};
 	mPlayerContext->subtitle_sink = &subtitle_sink;
 	mPlayerContext->usingRialtoSink = false;
-	mPlayerContext->mTeardownInProgress = true;
+	mPlayerContext->mTeardownDepth[eGST_MEDIATYPE_SUBTITLE] = 1;
 
-	// MockGLib has no 64-bit g_object_set overload, so this only checks the teardown path is taken without crashing
+	EXPECT_CALL(*g_mockGLib, g_object_set(&subtitle_sink, StrEq("pts-offset"), Matcher<guint64>(_))).Times(0);
 	mInterfaceGstPlayer->SetSubtitlePtsOffset(1000);
-	mPlayerContext->mTeardownInProgress = false;
+	mPlayerContext->mTeardownDepth[eGST_MEDIATYPE_SUBTITLE] = 0;
 }
 
 TEST_F(InterfacePlayerTests, SetVideoZoom_TeardownInProgress_SkipsSinkSet)
@@ -3167,24 +3178,37 @@ TEST_F(InterfacePlayerTests, SetVideoZoom_TeardownInProgress_SkipsSinkSet)
 	GstElement video_sink{};
 	mPlayerContext->video_sink = &video_sink;
 	mPlayerContext->usingRialtoSink = false;
-	mPlayerContext->mTeardownInProgress = true;
+	mPlayerContext->mTeardownDepth[eGST_MEDIATYPE_VIDEO] = 1;
 
 	EXPECT_CALL(*g_mockGLib, g_object_set(&video_sink, StrEq("zoom-mode"), Matcher<int>(_))).Times(0);
 	mInterfaceGstPlayer->SetVideoZoom(2);
 	EXPECT_EQ(mPlayerContext->zoom, static_cast<GstVideoZoomMode>(2));
-	mPlayerContext->mTeardownInProgress = false;
+	mPlayerContext->mTeardownDepth[eGST_MEDIATYPE_VIDEO] = 0;
+}
+
+// A subtitle teardown must not block a video sink update, since teardown is tracked per track
+TEST_F(InterfacePlayerTests, SetVideoMute_SubtitleTeardownDoesNotBlockVideo)
+{
+	GstElement video_sink{};
+	mPlayerContext->video_sink = &video_sink;
+	mPlayerContext->mTeardownDepth[eGST_MEDIATYPE_SUBTITLE] = 1;
+
+	EXPECT_CALL(*g_mockGLib, g_object_set(&video_sink, StrEq("show-video-window"), Matcher<int>(_))).Times(1);
+	mInterfaceGstPlayer->SetVideoMute(true);
+	EXPECT_TRUE(mPlayerContext->videoMuted);
+	mPlayerContext->mTeardownDepth[eGST_MEDIATYPE_SUBTITLE] = 0;
 }
 
 TEST_F(InterfacePlayerTests, SetVideoMute_TeardownInProgress_SkipsSinkSet)
 {
 	GstElement video_sink{};
 	mPlayerContext->video_sink = &video_sink;
-	mPlayerContext->mTeardownInProgress = true;
+	mPlayerContext->mTeardownDepth[eGST_MEDIATYPE_VIDEO] = 1;
 
 	EXPECT_CALL(*g_mockGLib, g_object_set(&video_sink, StrEq("show-video-window"), Matcher<int>(_))).Times(0);
 	mInterfaceGstPlayer->SetVideoMute(true);
 	EXPECT_TRUE(mPlayerContext->videoMuted);
-	mPlayerContext->mTeardownInProgress = false;
+	mPlayerContext->mTeardownDepth[eGST_MEDIATYPE_VIDEO] = 0;
 }
 
 // RDKEMW-27876: ConfigurePipeline single-path-stream reconfiguration of the Rialto video sink
@@ -3705,6 +3729,9 @@ TEST_F(InterfacePlayerTests, DisableDecoderHandleNotified)
 
 TEST_F(InterfacePlayerTests, SignalSubtitleClock_PadPushFail)
 {
+	// Element references are taken under the teardown lock; the fake returns NULL unless told otherwise
+	EXPECT_CALL(*g_mockGStreamer, gst_object_ref(_)).WillRepeatedly(testing::ReturnArg<0>());
+	EXPECT_CALL(*g_mockGStreamer, gst_object_unref(_)).Times(AnyNumber());
 	gint64 vPTS = 90000; // 1 second in 90KHz clock
 	bool state = false;
 	GstElement gst_element_pipeline = {.object = {.name = (gchar *)"pipeline"}};
@@ -3734,6 +3761,9 @@ TEST_F(InterfacePlayerTests, SignalSubtitleClock_PadPushFail)
 
 TEST_F(InterfacePlayerTests, SignalSubtitleClock_NonPlayingState)
 {
+	// Element references are taken under the teardown lock; the fake returns NULL unless told otherwise
+	EXPECT_CALL(*g_mockGStreamer, gst_object_ref(_)).WillRepeatedly(testing::ReturnArg<0>());
+	EXPECT_CALL(*g_mockGStreamer, gst_object_unref(_)).Times(AnyNumber());
 	gint64 vPTS = 90000; // 1 second in 90KHz clock
 	bool state = false;
 	GstElement gst_element_pipeline = {.object = {.name = (gchar *)"pipeline"}};
@@ -3753,6 +3783,9 @@ TEST_F(InterfacePlayerTests, SignalSubtitleClock_NonPlayingState)
 
 TEST_F(InterfacePlayerTests, SignalSubtitleClock_Null)
 {
+	// Element references are taken under the teardown lock; the fake returns NULL unless told otherwise
+	EXPECT_CALL(*g_mockGStreamer, gst_object_ref(_)).WillRepeatedly(testing::ReturnArg<0>());
+	EXPECT_CALL(*g_mockGStreamer, gst_object_unref(_)).Times(AnyNumber());
 	gint64 vPTS = 90000; // 1 second in 90KHz clock
 	bool state = false;
 	GstElement gst_element_pipeline = {.object = {.name = (gchar *)"pipeline"}};
