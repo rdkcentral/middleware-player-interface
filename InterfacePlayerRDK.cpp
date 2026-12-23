@@ -20,6 +20,7 @@
 #include <iostream>
 #include <atomic>
 #include <chrono>
+#include <thread>
 #include <fstream>
 #include "InterfacePlayerRDK.h"
 #include "InterfacePlayerPriv.h"
@@ -69,6 +70,58 @@ static const char* GstPluginNameVMX = "verimatrixdecryptor";
 
 #include <assert.h>
 #define GST_NORMAL_PLAY_RATE		1
+
+/**
+ * @brief Waits until no track is being torn down, for at most the given timeout.
+ *
+ * The teardown mutex is held only for each check and never while sleeping, so the lock is always
+ * released on every path. TearDownStream clears the teardown depth under the same mutex.
+ * @retval true if no teardown was in progress before the timeout expired
+ */
+static bool waitForNoTeardown(GstPlayerPriv *priv, std::chrono::milliseconds timeout)
+{
+	const auto deadline = std::chrono::steady_clock::now() + timeout;
+	for (;;)
+	{
+		{
+			std::lock_guard<std::mutex> lock(priv->mTeardownMutex);
+			if (!priv->isAnyTeardownInProgress())
+			{
+				return true;
+			}
+		}
+		if (std::chrono::steady_clock::now() >= deadline)
+		{
+			return false;
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
+}
+
+/**
+ * @brief Marks every track as being torn down for the lifetime of the object.
+ *
+ * Stop() sets the pipeline to NULL before it calls TearDownStream on each track. Holding this marker
+ * from the start of Stop() keeps guarded sink sets from running in that window.
+ */
+class StopTeardownMarkGuard
+{
+public:
+	explicit StopTeardownMarkGuard(GstPlayerPriv *priv) : mPriv(priv) { adjust(1); }
+	~StopTeardownMarkGuard() { adjust(-1); }
+	StopTeardownMarkGuard(const StopTeardownMarkGuard&) = delete;
+	StopTeardownMarkGuard& operator=(const StopTeardownMarkGuard&) = delete;
+private:
+	void adjust(int delta)
+	{
+		std::lock_guard<std::mutex> lock(mPriv->mTeardownMutex);
+		for (int i = 0; i < GST_TRACK_COUNT; ++i)
+		{
+			mPriv->mTeardownDepth[i] += delta;
+		}
+	}
+	GstPlayerPriv *mPriv;
+};
 
 /**
  * @brief Scope guard that serialises a property/context set on a Rialto sink with teardown.
@@ -499,15 +552,9 @@ void InterfacePlayerRDK::ConfigurePipeline(StreamCodecInfo&& codecInfo,
 		interfacePlayerPriv->gstPrivateContext->bufferingTimeoutControl.enable();
 	}
 	mFirstFrameRequired = FirstFrameFlag;
+	if (!waitForNoTeardown(interfacePlayerPriv->gstPrivateContext, std::chrono::milliseconds(3000)))
 	{
-	
-		std::unique_lock<std::mutex> teardownLock(interfacePlayerPriv->gstPrivateContext->mTeardownMutex);
-		if (!interfacePlayerPriv->gstPrivateContext->mTeardownCV.wait_for(teardownLock, std::chrono::milliseconds(3000),
-			[this]{ return !interfacePlayerPriv->gstPrivateContext->isAnyTeardownInProgress(); }))
-		{
-			MW_LOG_ERR("InterfacePlayerRDK::ConfigurePipeline: timed out waiting for prior TearDownStream to complete");
-		}
-		teardownLock.unlock();
+		MW_LOG_ERR("InterfacePlayerRDK::ConfigurePipeline: timed out waiting for prior TearDownStream to complete");
 	}
 #ifdef ENABLE_RDKPERF
 	interfacePlayerPriv->gstPrivateContext->StartConfigureToFirstFrameProfile();
@@ -729,12 +776,11 @@ void InterfacePlayerRDK::ConfigurePipeline(StreamCodecInfo&& codecInfo,
 		// Publish streams-info only once no track is being torn down, so the Rialto sinks see the current
 		// track layout before the state change below. The teardown mutex is held for the set and released
 		// before the pipeline state changes.
-		std::unique_lock<std::mutex> contextLock(interfacePlayerPriv->gstPrivateContext->mTeardownMutex);
-		if (!interfacePlayerPriv->gstPrivateContext->mTeardownCV.wait_for(contextLock, std::chrono::milliseconds(3000),
-			[this]{ return !interfacePlayerPriv->gstPrivateContext->isAnyTeardownInProgress(); }))
+		if (!waitForNoTeardown(interfacePlayerPriv->gstPrivateContext, std::chrono::milliseconds(3000)))
 		{
 			MW_LOG_ERR("InterfacePlayerRDK::ConfigurePipeline: teardown still active, streams-info context not set");
 		}
+		std::lock_guard<std::mutex> contextLock(interfacePlayerPriv->gstPrivateContext->mTeardownMutex);
 		if (interfacePlayerPriv->gstPrivateContext->usingRialtoSink && !interfacePlayerPriv->gstPrivateContext->isAnyTeardownInProgress())
 		{
 			MW_LOG_INFO("RialtoSink subtitle_sink = %p ",interfacePlayerPriv->gstPrivateContext->subtitle_sink);
@@ -751,7 +797,6 @@ void InterfacePlayerRDK::ConfigurePipeline(StreamCodecInfo&& codecInfo,
 			gst_element_set_context(GST_ELEMENT(interfacePlayerPriv->gstPrivateContext->pipeline), context);
 			gst_context_unref(context);
 		}
-		contextLock.unlock();
 	}
 
 	if (interfacePlayerPriv->gstPrivateContext->pauseOnStartPlayback && GST_NORMAL_PLAY_RATE == interfacePlayerPriv->gstPrivateContext->rate)
@@ -1783,13 +1828,14 @@ void InterfacePlayerRDK::TearDownStream(int type)
 		std::lock_guard<std::mutex> teardownLock(interfacePlayerPriv->gstPrivateContext->mTeardownMutex);
 		--interfacePlayerPriv->gstPrivateContext->mTeardownDepth[type];
 	}
-	interfacePlayerPriv->gstPrivateContext->mTeardownCV.notify_all();
 	MW_LOG_MIL("InterfacePlayerRDK::TearDownStream: exit mediaType = %d", mediaType);
 }
 
 void InterfacePlayerRDK::Stop(bool keepLastFrame)
 {
 	std::lock_guard<std::mutex> lock(mMutex);
+	// Guarded sink sets are skipped from here until Stop returns, including the NULL state change below
+	StopTeardownMarkGuard stopTeardownMark(interfacePlayerPriv->gstPrivateContext);
 	PI_PLAYER_PROFILE_SCOPE("player_stop");
 	interfacePlayerPriv->gstPrivateContext->StopConfigureToFirstFrameProfile();
 	/*  make the execution of this function more deterministic and
@@ -6065,7 +6111,7 @@ bool InterfacePlayerRDK::SignalSubtitleClock(gint64 vPTS, bool state)
 	}
 	bool underflowState = state;
 	gint64 videoPTS = vPTS;
-	if ( stream && formatValid )
+	if (formatValid)
 	{
 		if (!source)
 		{
@@ -6125,14 +6171,7 @@ bool InterfacePlayerRDK::SignalSubtitleClock(gint64 vPTS, bool state)
 	}
 	else
 	{
-		if (stream)
-		{
-			MW_LOG_WARN("Invalid stream->format = %d)", stream->format);
-		}
-		else
-		{
-			MW_LOG_ERR("stream invalid)");
-		}
+		MW_LOG_WARN("Invalid stream->format = %d)", stream->format);
 	}
 	if (source)
 	{

@@ -354,7 +354,6 @@ public:
 	/* Prevent a new tune from reconfiguring the shared pipeline while a prior
 	 * teardown is still releasing its decoder and sink resources. */
 	std::mutex mTeardownMutex;
-	std::condition_variable mTeardownCV;
 	/* Per-track teardown depth, indexed by GstMediaType (VIDEO, AUDIO, SUBTITLE). Incremented on entry to
 	 * TearDownStream and decremented on exit, so overlapping teardowns of one track are counted correctly.
 	 * Only protected by mTeardownMutex. */
