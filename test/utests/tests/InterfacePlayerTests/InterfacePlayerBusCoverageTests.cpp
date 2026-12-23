@@ -475,10 +475,24 @@ TEST_F(InterfacePlayerBusCoverageTests, BusMessage_RialtoMseVideoSinkNullToReady
 	mPlayerContext->usingRialtoSink = false;
 	mSoc->handleErrors = false;
 
-	GstElement sink = {.object = {.name = (gchar *)"rialtomsevideosink"}};
+	// A sink in the pipeline has a parent; the handler is only connected to sinks that are still parented
+	GstElement sink = {.object = {.name = (gchar *)"rialtomsevideosink", .parent = GST_OBJECT(&mPipeline)}};
 	SendBusStateChange(&sink, GST_STATE_NULL, GST_STATE_READY);
 
 	EXPECT_EQ(mSignalHandlers.count("buffer-underflow-callback"), 1u);
+}
+
+// A queued NULL->READY message from a sink already removed from the pipeline (no parent) must not connect handlers
+TEST_F(InterfacePlayerBusCoverageTests, BusMessage_RialtoMseVideoSinkNullToReadyWithoutParent_SkipsUnderflowConnect)
+{
+	CreatePipelineForBus();
+	mPlayerContext->usingRialtoSink = false;
+	mSoc->handleErrors = false;
+
+	GstElement sink = {.object = {.name = (gchar *)"rialtomsevideosink", .parent = nullptr}};
+	SendBusStateChange(&sink, GST_STATE_NULL, GST_STATE_READY);
+
+	EXPECT_EQ(mSignalHandlers.count("buffer-underflow-callback"), 0u);
 }
 
 // RDKEMW-27877: no underflow-callback connect on a rialtomse sink while teardown is in progress
