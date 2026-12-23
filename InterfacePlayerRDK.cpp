@@ -81,13 +81,21 @@ class RialtoSinkSetGuard
 {
 public:
 	explicit RialtoSinkSetGuard(GstPlayerPriv *priv)
-		: mLock(priv->mTeardownMutex), mValid(!priv->mTeardownInProgress)
+		: mMutex(priv->mTeardownMutex), mValid(false)
 	{
+		mMutex.lock();
+		mValid = !priv->mTeardownInProgress;
 	}
+	~RialtoSinkSetGuard()
+	{
+		mMutex.unlock();
+	}
+	RialtoSinkSetGuard(const RialtoSinkSetGuard &) = delete;
+	RialtoSinkSetGuard &operator=(const RialtoSinkSetGuard &) = delete;
 	bool valid() const { return mValid; }
 
 private:
-	std::lock_guard<std::mutex> mLock;
+	std::mutex &mMutex;
 	bool mValid;
 };
 
@@ -109,23 +117,36 @@ static void ReleaseSubtitleElements(GstPlayerPriv *priv)
 		stream->sinkbin = nullptr;
 		src = stream->source;
 		stream->source = nullptr;
+		stream->sourceConfigured = false;
 	}
 	// The state changes run without the teardown mutex, since the bus sync handler takes it
 	if (bin)
 	{
-		gst_element_set_state(bin, GST_STATE_NULL);
+		if (GST_STATE_CHANGE_FAILURE == gst_element_set_state(bin, GST_STATE_NULL))
+		{
+			MW_LOG_ERR("ReleaseSubtitleElements: NULL state change failed for subtitle bin");
+		}
 		if (priv->pipeline)
 		{
-			gst_bin_remove(GST_BIN(priv->pipeline), bin);
+			if (!gst_bin_remove(GST_BIN(priv->pipeline), bin))
+			{
+				MW_LOG_ERR("ReleaseSubtitleElements: unable to remove subtitle bin from pipeline");
+			}
 		}
 		gst_object_unref(bin);
 	}
 	if (src)
 	{
-		gst_element_set_state(src, GST_STATE_NULL);
+		if (GST_STATE_CHANGE_FAILURE == gst_element_set_state(src, GST_STATE_NULL))
+		{
+			MW_LOG_ERR("ReleaseSubtitleElements: NULL state change failed for subtitle source");
+		}
 		if (priv->pipeline)
 		{
-			gst_bin_remove(GST_BIN(priv->pipeline), src);
+			if (!gst_bin_remove(GST_BIN(priv->pipeline), src))
+			{
+				MW_LOG_ERR("ReleaseSubtitleElements: unable to remove subtitle source from pipeline");
+			}
 		}
 		gst_object_unref(src);
 	}
@@ -147,6 +168,53 @@ static void ApplyPendingSubtitleUnmute(GstPlayerPriv *priv)
 		g_object_set(priv->subtitle_sink, "mute", FALSE, NULL);
 		priv->setSubtitlePendingSink = NULL;
 	}
+}
+
+/**
+ * @brief Holds a reference to an element for the rest of a setup call, so a teardown that detaches the element
+ *        cannot free it while setup still uses it. The reference is released when the holder goes out of scope.
+ */
+class ScopedGstRef
+{
+public:
+	ScopedGstRef() = default;
+	explicit ScopedGstRef(GstElement *element) : mElement(element) {}
+	~ScopedGstRef() { reset(); }
+	ScopedGstRef(const ScopedGstRef &) = delete;
+	ScopedGstRef &operator=(const ScopedGstRef &) = delete;
+	ScopedGstRef(ScopedGstRef &&other) noexcept : mElement(other.mElement) { other.mElement = nullptr; }
+	ScopedGstRef &operator=(ScopedGstRef &&other) noexcept
+	{
+		if (this != &other)
+		{
+			reset();
+			mElement = other.mElement;
+			other.mElement = nullptr;
+		}
+		return *this;
+	}
+	GstElement *get() const { return mElement; }
+	void reset()
+	{
+		if (mElement)
+		{
+			gst_object_unref(mElement);
+			mElement = nullptr;
+		}
+	}
+
+private:
+	GstElement *mElement = nullptr;
+};
+
+static ScopedGstRef RetainGstElement(GstElement *element)
+{
+	// The reference is taken on the pointer itself, so the holder keeps the element that setup uses
+	if (element)
+	{
+		(void)gst_object_ref(element);
+	}
+	return ScopedGstRef(element);
 }
 
 /* RDKPerf scope recorded only while this player's tune is profiled (or PLAYER_RDKPERF_ALWAYS=1) */
@@ -811,8 +879,10 @@ void InterfacePlayerRDK::ConfigurePipeline(StreamCodecInfo&& codecInfo,
 	if (contextAborted)
 	{
 		MW_LOG_ERR("InterfacePlayerRDK::ConfigurePipeline: teardown in progress, streams-info not published, configuration aborted");
-		std::lock_guard<std::mutex> bufferingLock(interfacePlayerPriv->gstPrivateContext->bufferingTimeoutMutex);
-		interfacePlayerPriv->gstPrivateContext->bufferingTimeoutControl.disable();
+		{
+			std::lock_guard<std::mutex> bufferingLock(interfacePlayerPriv->gstPrivateContext->bufferingTimeoutMutex);
+			interfacePlayerPriv->gstPrivateContext->bufferingTimeoutControl.disable();
+		}
 		return;
 	}
 
@@ -1783,8 +1853,12 @@ void InterfacePlayerRDK::TearDownStream(int type)
 			interfacePlayerPriv->gstPrivateContext->usingClosedCaptionsControl = false;
 			MW_LOG_INFO("Set false for usingClosedCaptionsControl flag");
 		}
-		g_clear_object(&stream->sinkbin);
-		g_clear_object(&stream->source);
+		{
+			// Released under the teardown lock, so a setup publish sees the bin and source as present or absent together
+			std::lock_guard<std::mutex> detachLock(interfacePlayerPriv->gstPrivateContext->mTeardownMutex);
+			g_clear_object(&stream->sinkbin);
+			g_clear_object(&stream->source);
+		}
 		stream->sourceConfigured = false;
 	}
 	pthread_mutex_unlock(&stream->sourceLock);
@@ -1802,15 +1876,29 @@ void InterfacePlayerRDK::TearDownStream(int type)
 	{
 		// The CC manager may hold this sink as its control handle; drop it before the sink is released.
 		PlayerCCManager::InvalidateHandleIfExists(interfacePlayerPriv->gstPrivateContext->subtitle_sink);
-		g_clear_object(&interfacePlayerPriv->gstPrivateContext->subtitle_sink);
-		interfacePlayerPriv->gstPrivateContext->setSubtitlePendingSink = NULL;
 		pthread_mutex_lock(&stream->sourceLock);
-		if (stream->sinkbin)
+		// The sink, its pending flag, the bin and the source are detached together under the teardown lock, so a setup
+		// publish sees all of them or none. They are released below, outside that lock, as the bus sync handler takes it.
+		GstElement *cc = nullptr;
+		GstElement *bin = nullptr;
+		GstElement *src = nullptr;
+		{
+			std::lock_guard<std::mutex> detachLock(interfacePlayerPriv->gstPrivateContext->mTeardownMutex);
+			cc = interfacePlayerPriv->gstPrivateContext->subtitle_sink;
+			interfacePlayerPriv->gstPrivateContext->subtitle_sink = nullptr;
+			interfacePlayerPriv->gstPrivateContext->setSubtitlePendingSink = NULL;
+			bin = stream->sinkbin;
+			stream->sinkbin = nullptr;
+			src = stream->source;
+			stream->source = nullptr;
+		}
+		g_clear_object(&cc);
+		if (bin)
 		{
 			MW_LOG_WARN("InterfacePlayerRDK::TearDownStream: CC sinkbin still assigned, tearing down before clearing");
 			if (interfacePlayerPriv->gstPrivateContext->pipeline)
 			{
-				GstStateChangeReturn nullRc = SetStateWithWarnings(GST_ELEMENT(stream->sinkbin), GST_STATE_NULL, PI_PLAYER_PROFILE_ACTIVE());
+				GstStateChangeReturn nullRc = SetStateWithWarnings(GST_ELEMENT(bin), GST_STATE_NULL, PI_PLAYER_PROFILE_ACTIVE());
 				if (GST_STATE_CHANGE_FAILURE != nullRc)
 				{
 					GstState current = GST_STATE_VOID_PENDING;
@@ -1818,29 +1906,29 @@ void InterfacePlayerRDK::TearDownStream(int type)
 					gint retryCnt = GST_ELEMENT_GET_STATE_RETRY_CNT_MAX;
 					do
 					{
-						(void)gst_element_get_state(GST_ELEMENT(stream->sinkbin), &current, &pending, 100 * GST_MSECOND);
+						(void)gst_element_get_state(GST_ELEMENT(bin), &current, &pending, 100 * GST_MSECOND);
 					}
 					while ((current != GST_STATE_NULL) && (--retryCnt > 0));
 					if (current != GST_STATE_NULL)
 					{
 						MW_LOG_ERR("InterfacePlayerRDK::TearDownStream: CC sinkbin did not reach NULL (current=%s), forcing", gst_element_state_get_name(current));
-						if (GST_STATE_CHANGE_FAILURE == gst_element_set_state(GST_ELEMENT(stream->sinkbin), GST_STATE_NULL))
+						if (GST_STATE_CHANGE_FAILURE == gst_element_set_state(GST_ELEMENT(bin), GST_STATE_NULL))
 						{
 							MW_LOG_ERR("InterfacePlayerRDK::TearDownStream: forced NULL state change failed for CC sinkbin");
 						}
 					}
 				}
-				if (!gst_bin_remove(GST_BIN(interfacePlayerPriv->gstPrivateContext->pipeline), GST_ELEMENT(stream->sinkbin)))
+				if (!gst_bin_remove(GST_BIN(interfacePlayerPriv->gstPrivateContext->pipeline), GST_ELEMENT(bin)))
 				{
 					MW_LOG_INFO("InterfacePlayerRDK::TearDownStream: Unable to remove CC sinkbin from pipeline");
 				}
 			}
-			g_clear_object(&stream->sinkbin);
+			g_clear_object(&bin);
 		}
-		if (stream->source)
+		if (src)
 		{
 			MW_LOG_WARN("InterfacePlayerRDK::TearDownStream: CC source still assigned, clearing");
-			g_clear_object(&stream->source);
+			g_clear_object(&src);
 		}
 		pthread_mutex_unlock(&stream->sourceLock);
 	}
@@ -2913,43 +3001,58 @@ int InterfacePlayerRDK::SetupStream(int streamId,  void *playerInstance, std::st
 				gst_element_add_pad(subtitlebin, gst_ghost_pad_new("sink", targetPad));
 				gst_object_unref(targetPad);
 
-				stream->sinkbin = GST_ELEMENT(gst_object_ref_sink(subtitlebin));
+				// Published and retained under the teardown lock. The retained reference keeps the bin and its textsink alive
+				// for the rest of setup, whatever a teardown detaches meanwhile.
+				ScopedGstRef setupBin;
+				ScopedGstRef setupSrc;
+				{
+					std::lock_guard<std::mutex> publishLock(interfacePlayerPriv->gstPrivateContext->mTeardownMutex);
+					stream->sinkbin = GST_ELEMENT(gst_object_ref_sink(subtitlebin));
+					setupBin = RetainGstElement(subtitlebin);
+				}
 
 				GstElement* appsrc = InterfacePlayerRDK_GetAppSrc(pInterfacePlayerRDK, eGST_MEDIATYPE_SUBTITLE);
 				if (!appsrc)
 				{
 					MW_LOG_ERR("Failed to create subtitle appsrc");
-					g_clear_object(&stream->sinkbin);
+					{
+						std::lock_guard<std::mutex> publishLock(interfacePlayerPriv->gstPrivateContext->mTeardownMutex);
+						g_clear_object(&stream->sinkbin);
+					}
 					stream->sourceConfigured = false;
 					return -1;
 				}
 				{
 					std::lock_guard<std::mutex> publishLock(interfacePlayerPriv->gstPrivateContext->mTeardownMutex);
 					stream->source = GST_ELEMENT(gst_object_ref_sink(appsrc));
+					setupSrc = RetainGstElement(stream->source);
 				}
 
-				gst_bin_add(GST_BIN(interfacePlayerPriv->gstPrivateContext->pipeline), stream->source);
-				gst_bin_add(GST_BIN(interfacePlayerPriv->gstPrivateContext->pipeline), stream->sinkbin);
+				gst_bin_add(GST_BIN(interfacePlayerPriv->gstPrivateContext->pipeline), setupSrc.get());
+				gst_bin_add(GST_BIN(interfacePlayerPriv->gstPrivateContext->pipeline), setupBin.get());
 
-				if (!gst_element_link(stream->source, stream->sinkbin))
+				if (!gst_element_link(setupSrc.get(), setupBin.get()))
 				{
 					MW_LOG_ERR("Failed to link rialto subtitle elements");
 					ReleaseSubtitleElements(interfacePlayerPriv->gstPrivateContext);
-					stream->sourceConfigured = false;
 					return -1;
 				}
 
-				if (!gst_element_sync_state_with_parent(stream->source) ||
-					!gst_element_sync_state_with_parent(stream->sinkbin))
+				if (!gst_element_sync_state_with_parent(setupSrc.get()) ||
+					!gst_element_sync_state_with_parent(setupBin.get()))
 				{
 					MW_LOG_ERR("Failed to sync rialto subtitle elements to parent");
 					ReleaseSubtitleElements(interfacePlayerPriv->gstPrivateContext);
-					stream->sourceConfigured = false;
 					return -1;
 				}
 				{
 					// Published under the teardown lock, together with the element the mute write below checks
 					std::lock_guard<std::mutex> publishLock(interfacePlayerPriv->gstPrivateContext->mTeardownMutex);
+					if (stream->sinkbin != subtitlebin)
+					{
+						MW_LOG_ERR("Rialto subtitle bin was removed during setup");
+						return -1;
+					}
 					interfacePlayerPriv->gstPrivateContext->subtitle_sink = GST_ELEMENT(gst_object_ref_sink(textsink));
 				}
 				// Initial mute follows the cached preference; the sink is written only while it is still the published one
@@ -2965,37 +3068,44 @@ int InterfacePlayerRDK::SetupStream(int streamId,  void *playerInstance, std::st
 			else
 			{
 				MW_LOG_INFO("subs using subtecbin");
-				stream->sinkbin = gst_element_factory_make("subtecbin", NULL);			/* Creates a new element of "subtecbin" type and returns a new GstElement */
-				if (!stream->sinkbin)													/* When a new element can not be created a NULL is returned */
+				GstElement *subBin = gst_element_factory_make("subtecbin", NULL);			/* Creates a new element of "subtecbin" type and returns a new GstElement */
+				if (!subBin)													/* When a new element can not be created a NULL is returned */
 				{
 					MW_LOG_WARN("Cannot set up subtitle subtecbin");
 					return -1;
 				}
-				stream->sinkbin = GST_ELEMENT(gst_object_ref_sink(stream->sinkbin));	/* Retain a counted reference to sinkbin. */
-				g_object_set(G_OBJECT(stream->sinkbin), "sync", FALSE, NULL);
+				ScopedGstRef setupBin;
+				ScopedGstRef setupSrc;
+				{
+					std::lock_guard<std::mutex> publishLock(interfacePlayerPriv->gstPrivateContext->mTeardownMutex);
+					stream->sinkbin = GST_ELEMENT(gst_object_ref_sink(subBin));	/* Retain a counted reference to sinkbin. */
+					setupBin = RetainGstElement(subBin);
+				}
+				g_object_set(G_OBJECT(subBin), "sync", FALSE, NULL);
 
 				{
 					std::lock_guard<std::mutex> publishLock(interfacePlayerPriv->gstPrivateContext->mTeardownMutex);
 					stream->source = GST_ELEMENT(gst_object_ref_sink(InterfacePlayerRDK_GetAppSrc(pInterfacePlayerRDK, eGST_MEDIATYPE_SUBTITLE)));
+					setupSrc = RetainGstElement(stream->source);
 				}
-				gst_bin_add_many(GST_BIN(interfacePlayerPriv->gstPrivateContext->pipeline), stream->source, stream->sinkbin, NULL);		/* Add source and sink to the current pipeline */
+				gst_bin_add_many(GST_BIN(interfacePlayerPriv->gstPrivateContext->pipeline), setupSrc.get(), subBin, NULL);		/* Add source and sink to the current pipeline */
 
-				if (!gst_element_link_many(stream->source, stream->sinkbin, NULL))			/* forms a GstElement link chain; linking stream->source to stream->sinkbin */
+				if (!gst_element_link_many(setupSrc.get(), subBin, NULL))			/* forms a GstElement link chain; linking setupSrc.get() to subBin */
 				{
 					MW_LOG_ERR("Failed to link subtitle elements");
 					return -1;
 				}
 
-				gst_element_sync_state_with_parent(stream->source);
-				gst_element_sync_state_with_parent(stream->sinkbin);
+				gst_element_sync_state_with_parent(setupSrc.get());
+				gst_element_sync_state_with_parent(subBin);
 				bool sinkPublished = false;
 				{
 					// The sink and its pending-unmute flag are published together, under the teardown lock. A teardown
 					// may already have cleared the bin, so it is checked under the lock before it is referenced.
 					std::lock_guard<std::mutex> publishLock(interfacePlayerPriv->gstPrivateContext->mTeardownMutex);
-					if (stream->sinkbin)
+					if (stream->sinkbin == subBin)
 					{
-						interfacePlayerPriv->gstPrivateContext->subtitle_sink = GST_ELEMENT(gst_object_ref(stream->sinkbin));
+						interfacePlayerPriv->gstPrivateContext->subtitle_sink = GST_ELEMENT(gst_object_ref(subBin));
 						interfacePlayerPriv->gstPrivateContext->setSubtitlePendingSink = interfacePlayerPriv->gstPrivateContext->subtitle_sink;
 						sinkPublished = true;
 					}
