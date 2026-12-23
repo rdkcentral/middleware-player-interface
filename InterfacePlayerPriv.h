@@ -349,6 +349,7 @@ public:
 	GstHandlerControl syncControl;
 	GstHandlerControl callbackControl;
 	GstHandlerControl bufferingTimeoutControl;
+	GstHandlerControl apiControl;
 	std::mutex bufferingTimeoutMutex;
 
 	/* Prevent a new tune from reconfiguring the shared pipeline while a prior

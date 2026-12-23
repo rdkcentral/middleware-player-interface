@@ -57,6 +57,8 @@
 #endif
 #define GST_DELAY_BETWEEN_PTS_CHECK_FOR_EOS_ON_UNDERFLOW 500    /**< A timeout interval in milliseconds to check pts in case of underflow */
 #define GST_MIN_DECODE_ERROR_INTERVAL 10000                     /**< Minimum time interval in milliseconds between two decoder error CB to send anomaly error */
+#define API_DRAIN_MAX_ATTEMPTS 5                                 /**< destructor gives up waiting for in-flight public APIs after this many drain attempts */
+#define API_DRAIN_TIMEOUT_MS 1000                                /**< max wait per attempt to drain in-flight public APIs */
 #define BUFFERING_TIMEOUT_PRIORITY -70                           /**< 0 is DEFAULT priority whereas -100 is the HIGH_PRIORITY */
 
 
@@ -233,6 +235,7 @@ mSourceSetupCV(), callbackMap(), setupStreamCallbackMap(), mDrmSystem(), mEncryp
 trickTeardown(false), mFirstFrameRequired(false), mResumeInjector(false), PipelineSetToReady(false),idleCallbackControl()
 {
 	interfacePlayerPriv = new InterfacePlayerPriv(isRialto);
+	interfacePlayerPriv->gstPrivateContext->apiControl.enable();
 	interfacePlayerPriv->gstPrivateContext->timerContext->player = this;
 	MW_LOG_MIL("InterfacePlayerRDK constructed using external library -TAG- 1.0.4");
 	PrintPlayerInterfaceVersion();
@@ -247,17 +250,47 @@ trickTeardown(false), mFirstFrameRequired(false), mResumeInjector(false), Pipeli
 /* InterfacePlayerRDK destructor*/
 InterfacePlayerRDK::~InterfacePlayerRDK()
 {
+	// Drain public APIs first (outside mMutex, which those APIs never take) so none still holds a pipeline element
 	GstPlayerPriv *gstPrivateContext = interfacePlayerPriv->gstPrivateContext;
-	InvalidatePlayerTimers(*gstPrivateContext->timerContext, true);
-	TimerRemove(gstPrivateContext->periodicProgressCallbackIdleTaskId, "periodicProgressCallbackIdleTaskId");
-	TimerRemove(gstPrivateContext->bufferingTimeoutTimerId, "bufferingTimeoutTimerId");
-	TimerRemove(gstPrivateContext->ptsCheckForEosOnUnderflowIdleTaskId, "ptsCheckForEosOnUnderflowIdleTaskId");
-	interfacePlayerPriv->gstPrivateContext->callbackControl.disable();
-	DisconnectSignals();
-	RemoveProbes();
-	CancelPendingCallbacks();
-	interfacePlayerPriv->gstPrivateContext->StopConfigureToFirstFrameProfile();
-	DestroyPipeline();
+	int drainAttempt = 0;
+	while (!gstPrivateContext->apiControl.waitForDone(API_DRAIN_TIMEOUT_MS, "api calls"))
+	{
+		if (++drainAttempt >= API_DRAIN_MAX_ATTEMPTS)
+		{
+			MW_LOG_ERR("InterfacePlayerRDK::~InterfacePlayerRDK: API calls still running after %d attempts; continuing teardown", drainAttempt);
+			break;
+		}
+		MW_LOG_ERR("InterfacePlayerRDK::~InterfacePlayerRDK: waiting for API calls before releasing player state (attempt %d)", drainAttempt);
+	}
+	{
+		// Serialize with an in-flight Stop(), which tears down the same pipeline and handler state
+		std::lock_guard<std::mutex> lock(mMutex);
+		InvalidatePlayerTimers(*gstPrivateContext->timerContext, true);
+
+		// Make bus, buffering timeout and signal handlers return straight away from now on
+		{
+			std::lock_guard<std::mutex> bufferingLock(gstPrivateContext->bufferingTimeoutMutex);
+			gstPrivateContext->bufferingTimeoutControl.disable();
+		}
+		gstPrivateContext->syncControl.disable();
+		gstPrivateContext->aSyncControl.disable();
+		gstPrivateContext->callbackControl.disable();
+
+		TimerRemove(gstPrivateContext->periodicProgressCallbackIdleTaskId, "periodicProgressCallbackIdleTaskId");
+		TimerRemove(gstPrivateContext->bufferingTimeoutTimerId, "bufferingTimeoutTimerId");
+		TimerRemove(gstPrivateContext->ptsCheckForEosOnUnderflowIdleTaskId, "ptsCheckForEosOnUnderflowIdleTaskId");
+
+		// Wait for handlers already running on GStreamer/GLib threads before freeing the state they use
+		gstPrivateContext->syncControl.waitForDone(50, "bus_sync_handler");
+		gstPrivateContext->aSyncControl.waitForDone(50, "bus_message");
+		gstPrivateContext->bufferingTimeoutControl.waitForDone(50, "buffering_timeout");
+		DisconnectSignals();
+		gstPrivateContext->callbackControl.waitForDone(100, "callback handler");
+		RemoveProbes();
+		CancelPendingCallbacks();
+		gstPrivateContext->StopConfigureToFirstFrameProfile();
+		DestroyPipeline();
+	}
 	/* safe delete configuration parameter */
 	MW_SAFE_DELETE(m_gstConfigParam);
 	for (int i = 0; i < GST_TRACK_COUNT; i++)
@@ -866,6 +899,7 @@ void MonitorAV( InterfacePlayerRDK *pInterfacePlayerRDK )
 	GstState state = GST_STATE_VOID_PENDING;
 	GstState pending = GST_STATE_VOID_PENDING;
 	InterfacePlayerPriv* privatePlayer = pInterfacePlayerRDK->GetPrivatePlayer();
+	HANDLER_CONTROL_HELPER(privatePlayer->gstPrivateContext->apiControl, );
 	GstClockTime timeout = 0;
 	gint64 av_position[2] = {0,0};
 	gint rc = gst_element_get_state(privatePlayer->gstPrivateContext->pipeline, &state, &pending, timeout );
@@ -1585,6 +1619,31 @@ static GstStateChangeReturn SetStateWithWarnings(GstElement *element, GstState t
 }
 
 
+/**
+ * @brief Guards video_dec/audio_dec pointer swaps (bus_sync_handler, TearDownStream) and snapshots (SetPlayBackRate).
+ *        File-local to avoid changing GstPlayerPriv layout. Held only for pointer swap/ref, never across GStreamer
+ *        calls or other locks, so sharing it across player instances is contention-free in practice and deadlock-free.
+ */
+static std::mutex gDecoderElementsMutex;
+
+/**
+ * @brief Detach a decoder pointer under gDecoderElementsMutex, then drop its reference outside the lock,
+ *        so a concurrent snapshot (e.g. SetPlayBackRate) never refs an element whose last ref is being released.
+ */
+static void ReleaseDecoderElement(GstElement *&decoderSlot)
+{
+	GstElement *decoder = nullptr;
+	{
+		std::lock_guard<std::mutex> decoderLock(gDecoderElementsMutex);
+		decoder = decoderSlot;
+		decoderSlot = nullptr;
+	}
+	if (decoder)
+	{
+		g_object_unref(decoder);
+	}
+}
+
 void InterfacePlayerRDK::TearDownStream(int type)
 {
 	PI_PLAYER_PROFILE_SCOPE("stream_teardown");
@@ -1681,12 +1740,12 @@ void InterfacePlayerRDK::TearDownStream(int type)
 	pthread_mutex_unlock(&stream->sourceLock);
 	if (mediaType == eGST_MEDIATYPE_VIDEO)
 	{
-		g_clear_object(&interfacePlayerPriv->gstPrivateContext->video_dec);
+		ReleaseDecoderElement(interfacePlayerPriv->gstPrivateContext->video_dec);
 		g_clear_object(&interfacePlayerPriv->gstPrivateContext->video_sink);
 	}
 	else if (mediaType == eGST_MEDIATYPE_AUDIO)
 	{
-		g_clear_object(&interfacePlayerPriv->gstPrivateContext->audio_dec);
+		ReleaseDecoderElement(interfacePlayerPriv->gstPrivateContext->audio_dec);
 		g_clear_object(&interfacePlayerPriv->gstPrivateContext->audio_sink);
 	}
 	else if (mediaType == eGST_MEDIATYPE_SUBTITLE)
@@ -1747,6 +1806,14 @@ void InterfacePlayerRDK::Stop(bool keepLastFrame)
 {
 	std::lock_guard<std::mutex> lock(mMutex);
 	PI_PLAYER_PROFILE_SCOPE("player_stop");
+	// Reject new API calls and wait (bounded) for in-flight ones before any pipeline element is released
+	if (!interfacePlayerPriv->gstPrivateContext->apiControl.waitForDone(API_DRAIN_TIMEOUT_MS, "api calls"))
+	{
+		MW_LOG_ERR("InterfacePlayerRDK::Stop: API calls did not drain; deferring pipeline teardown");
+		// Pipeline is still alive, so re-open the gate; otherwise every guarded API stays rejected until the next CreatePipeline()
+		interfacePlayerPriv->gstPrivateContext->apiControl.enable();
+		return;
+	}
 	interfacePlayerPriv->gstPrivateContext->StopConfigureToFirstFrameProfile();
 	/*  make the execution of this function more deterministic and
 	 *  reduce scope for potential pipeline lockups*/
@@ -1817,7 +1884,7 @@ void InterfacePlayerRDK::Stop(bool keepLastFrame)
 	interfacePlayerPriv->gstPrivateContext->bufferingTimeoutControl.waitForDone(50, "buffering_timeout");
 	interfacePlayerPriv->gstPrivateContext->callbackControl.disable();
 	DisconnectSignals();
-	interfacePlayerPriv->gstPrivateContext->aSyncControl.waitForDone(100, "callback handler");
+	interfacePlayerPriv->gstPrivateContext->callbackControl.waitForDone(100, "callback handler");
 
 	// Remove probes before setting the pipeline to NULL
 	RemoveProbes();
@@ -1976,6 +2043,7 @@ bool InterfacePlayerRDK::Flush(double position, int rate, bool shouldTearDown, b
 	GstState current;
 	GstState pending;
 
+	HANDLER_CONTROL_HELPER(interfacePlayerPriv->gstPrivateContext->apiControl, false);
 	gst_media_stream *stream = &interfacePlayerPriv->gstPrivateContext->stream[eGST_MEDIATYPE_VIDEO];
 	PI_PLAYER_PROFILE_SCOPE("player_flush");
 	interfacePlayerPriv->gstPrivateContext->rate = rate;
@@ -3219,6 +3287,7 @@ void InterfacePlayerRDK::ResetFirstFrame(void)
  */
 GstPlaybackQualityStruct* InterfacePlayerRDK::GetVideoPlaybackQuality(void)
 {
+	HANDLER_CONTROL_HELPER(interfacePlayerPriv->gstPrivateContext->apiControl, nullptr);
 	GstStructure *stats = nullptr;
 	GstElement *element;
 	GstState current{};
@@ -3293,6 +3362,7 @@ GstPlaybackQualityStruct* InterfacePlayerRDK::GetVideoPlaybackQuality(void)
 long long InterfacePlayerRDK::GetPositionMilliseconds(void)
 {
 	long long rc = 0;
+	HANDLER_CONTROL_HELPER(interfacePlayerPriv->gstPrivateContext->apiControl, rc);
 	if (interfacePlayerPriv->gstPrivateContext->pipeline == NULL)
 	{
 		MW_LOG_WARN("GetPositionMilliseconds: pipeline is NULL, returning 0");
@@ -3365,6 +3435,7 @@ long long InterfacePlayerRDK::GetPositionMilliseconds(void)
 long InterfacePlayerRDK::GetDurationMilliseconds(void)
 {
 	long rc = 0;
+	HANDLER_CONTROL_HELPER(interfacePlayerPriv->gstPrivateContext->apiControl, rc);
 	GstQuery *durationQuery = NULL;
 	if( interfacePlayerPriv->gstPrivateContext->pipeline )
 	{
@@ -3482,6 +3553,7 @@ void InterfacePlayerRDK::SetVideoRectangle(int x, int y, int w, int h)
 bool InterfacePlayerRDK::StopBuffering(bool forceStop, bool &isPlaying)
 {
 	bool sendEndEvent = false;
+	HANDLER_CONTROL_HELPER(interfacePlayerPriv->gstPrivateContext->apiControl, sendEndEvent);
 	if (interfacePlayerPriv->gstPrivateContext->video_dec)
 	{
 		int frames = -1;
@@ -3533,6 +3605,7 @@ bool InterfacePlayerRDK::StopBuffering(bool forceStop, bool &isPlaying)
 unsigned long InterfacePlayerRDK::GetCCDecoderHandle()
 {
 	gpointer dec_handle = NULL;
+	HANDLER_CONTROL_HELPER(interfacePlayerPriv->gstPrivateContext->apiControl, 0);
 
 	if (interfacePlayerPriv->gstPrivateContext->usingClosedCaptionsControl)
 	{
@@ -4008,6 +4081,7 @@ static GstState validateStateWithMsTimeout( InterfacePlayerRDK *pInterfacePlayer
  */
 bool InterfacePlayerRDK::Pause(bool pause , bool forceStopGstreamerPreBuffering)
 {
+	HANDLER_CONTROL_HELPER(interfacePlayerPriv->gstPrivateContext->apiControl, false);
 	bool retValue = true;
 	PI_PLAYER_PROFILE_SCOPE("player_pause");
 	if (interfacePlayerPriv->gstPrivateContext->pipeline != NULL)
@@ -4095,6 +4169,7 @@ bool InterfacePlayerRDK::IsCacheEmpty(int Type)
 {
 	GstMediaType mediaType = (GstMediaType)Type;
 	bool ret = true;
+	HANDLER_CONTROL_HELPER(interfacePlayerPriv->gstPrivateContext->apiControl, ret);
 	gst_media_stream *stream = &interfacePlayerPriv->gstPrivateContext->stream[mediaType];
 	if (stream->source)
 	{
@@ -4618,6 +4693,11 @@ bool InterfacePlayerRDK::CreatePipeline(const char *pipelineName, int PipelinePr
 	/* Destroy any existing pipeline before creating a new one */
 	if (interfacePlayerPriv->gstPrivateContext->pipeline || interfacePlayerPriv->gstPrivateContext->bus)
 	{
+		if (!interfacePlayerPriv->gstPrivateContext->apiControl.waitForDone(API_DRAIN_TIMEOUT_MS, "api calls before pipeline replacement"))
+		{
+			MW_LOG_ERR("InterfacePlayerRDK::CreatePipeline: API calls did not drain; keeping existing pipeline");
+			return false;
+		}
 		DestroyPipeline();
 	}
 	MW_LOG_MIL("Creating gstreamer pipeline %s priority %d", pipelineName, PipelinePriority);
@@ -4653,6 +4733,7 @@ bool InterfacePlayerRDK::CreatePipeline(const char *pipelineName, int PipelinePr
 			}
 			/* Use to enable the timing synchronization with gstreamer */
 			interfacePlayerPriv->gstPrivateContext->enableSEITimeCode = m_gstConfigParam->seiTimeCode;
+			interfacePlayerPriv->gstPrivateContext->apiControl.enable();
 			ret = true;
 		}
 		else
@@ -4673,6 +4754,7 @@ bool InterfacePlayerRDK::CreatePipeline(const char *pipelineName, int PipelinePr
 long long InterfacePlayerRDK::GetVideoPTS(void)
 {
 	long long currentPTS = 0;
+	HANDLER_CONTROL_HELPER(interfacePlayerPriv->gstPrivateContext->apiControl, currentPTS);
 	currentPTS = interfacePlayerPriv->socInterface->GetVideoPts(interfacePlayerPriv->gstPrivateContext->video_sink, interfacePlayerPriv->gstPrivateContext->video_dec, interfacePlayerPriv->gstPrivateContext->using_westerossink);
 	if (currentPTS == -1)
 	{
@@ -4696,6 +4778,7 @@ long long InterfacePlayerRDK::GetVideoPTS(void)
 long long InterfacePlayerRDK::GetVideoPosition(void)
 {
 	gint64 position = 0;
+	HANDLER_CONTROL_HELPER(interfacePlayerPriv->gstPrivateContext->apiControl, 0);
 	GstElement *pipeline = interfacePlayerPriv->gstPrivateContext->pipeline;
 	GstElement *videoSinkbin = interfacePlayerPriv->gstPrivateContext->stream[eGST_MEDIATYPE_VIDEO].sinkbin;
 
@@ -5239,17 +5322,66 @@ static gboolean bus_message(GstBus * bus, GstMessage * msg, InterfacePlayerRDK *
 bool InterfacePlayerRDK::SetPlayBackRate(double rate)
 {
 	bool ret = false;
+	HANDLER_CONTROL_HELPER(interfacePlayerPriv->gstPrivateContext->apiControl, ret);
 	PI_PLAYER_PROFILE_SCOPE("player_set_playback_rate");
+	GstPlayerPriv *privContext = interfacePlayerPriv->gstPrivateContext;
 	std::vector<GstElement*> sources;
+	GstElement *videoDec = nullptr;
+	GstElement *audioDec = nullptr;
+	GstElement *pipeline = privContext->pipeline;
+	if (pipeline)
+	{
+		gst_object_ref(pipeline);
+	}
 	MW_LOG_TRACE("InterfacePlayerRDK: gst_event_new_instant_rate_change: %f ...V6", rate);
+	/* Snapshot under the owning locks and hold a reference on each element, so a concurrent
+	 * TearDownStream cannot free them while the SoC layer is using them. Elements already
+	 * torn down are NULL at snapshot time and are dropped. */
 	for (int iTrack = 0; iTrack < GST_TRACK_COUNT; iTrack++)
 	{
-		if (iTrack != static_cast<int>(eGST_MEDIATYPE_SUBTITLE) && interfacePlayerPriv->gstPrivateContext->stream[iTrack].source != nullptr)
+		if (iTrack == static_cast<int>(eGST_MEDIATYPE_SUBTITLE))
 		{
-			sources.push_back(interfacePlayerPriv->gstPrivateContext->stream[iTrack].source);
+			continue;
+		}
+		gst_media_stream *stream = &privContext->stream[iTrack];
+		pthread_mutex_lock(&stream->sourceLock);
+		if (stream->source != nullptr)
+		{
+			gst_object_ref(stream->source);
+			sources.push_back(stream->source);
+		}
+		pthread_mutex_unlock(&stream->sourceLock);
+	}
+	{
+		std::lock_guard<std::mutex> decoderLock(gDecoderElementsMutex);
+		if (privContext->video_dec)
+		{
+			videoDec = privContext->video_dec;
+			gst_object_ref(videoDec);
+		}
+		if (privContext->audio_dec)
+		{
+			audioDec = privContext->audio_dec;
+			gst_object_ref(audioDec);
 		}
 	}
-	ret = interfacePlayerPriv->socInterface->SetPlaybackRate(sources, interfacePlayerPriv->gstPrivateContext->pipeline, rate, interfacePlayerPriv->gstPrivateContext->video_dec,interfacePlayerPriv->gstPrivateContext->audio_dec);
+	ret = interfacePlayerPriv->socInterface->SetPlaybackRate(sources, pipeline, rate, videoDec, audioDec);
+	if (pipeline)
+	{
+		gst_object_unref(pipeline);
+	}
+	for (GstElement *source : sources)
+	{
+		gst_object_unref(source);
+	}
+	if (videoDec)
+	{
+		gst_object_unref(videoDec);
+	}
+	if (audioDec)
+	{
+		gst_object_unref(audioDec);
+	}
 	return ret;
 }
 
@@ -5414,8 +5546,11 @@ static gboolean buffering_timeout(InterfacePlayerRDK *pInterfacePlayerRDK, std::
 			privatePlayer->gstPrivateContext->bufferingTimeoutTimerId = GST_TASK_ID_INVALID;
 		}
 
+		// The callout runs after the timer lock is released; keep it counted by bufferingTimeoutControl
+		// while it accesses privatePlayer so that Stop()/destruction waitForDone() covers it
+		auto bufferingScope = std::make_shared<GstHandlerControl::ScopeHelper>(std::move(scopeHelper));
 		callout = [bufferingTimeoutCb = pInterfacePlayerRDK->OnBuffering_timeoutCb, socInterface = privatePlayer->socInterface,
-				   privatePlayer, pipeline, targetState, profileActive, queuedFrames, bufferingTimeoutCnt, isBufferingTimeoutConditionMet, isPlayerReady]()
+				   privatePlayer, pipeline, targetState, profileActive, queuedFrames, bufferingTimeoutCnt, isBufferingTimeoutConditionMet, isPlayerReady, bufferingScope]()
 		{
 			bool isRateCorrectionDefaultOnPlaying = false;
 			if (isPlayerReady)
@@ -5445,6 +5580,8 @@ static gboolean buffering_timeout(InterfacePlayerRDK *pInterfacePlayerRDK, std::
 					privatePlayer->gstPrivateContext->buffering_in_progress = false;
 				}
 			}
+			// No further player access; release before calling the application, which may call Stop()
+			*bufferingScope = GstHandlerControl::ScopeHelper();
 			if (bufferingTimeoutCb)
 			{
 				bufferingTimeoutCb(isBufferingTimeoutConditionMet, isRateCorrectionDefaultOnPlaying, isPlayerReady);
@@ -5664,7 +5801,10 @@ static GstBusSyncReply bus_sync_handler(GstBus * bus, GstMessage * msg, Interfac
 				{
 					if (GstPlayer_isVideoDecoder(GST_OBJECT_NAME(msg->src), pInterfacePlayerRDK))
 					{ // video
-						gst_object_replace((GstObject **)&privatePlayer->gstPrivateContext->video_dec, msg->src);
+						{
+							std::lock_guard<std::mutex> decoderLock(gDecoderElementsMutex);
+							gst_object_replace((GstObject **)&privatePlayer->gstPrivateContext->video_dec, msg->src);
+						}
 						type_check_instance("bus_sync_handle: video_dec ", privatePlayer->gstPrivateContext->video_dec);
 						privatePlayer->socInterface->DiscoverVideoDecoderProperties(
 							privatePlayer->gstPrivateContext->video_dec);
@@ -5674,7 +5814,10 @@ static GstBusSyncReply bus_sync_handler(GstBus * bus, GstMessage * msg, Interfac
 					}
 					else
 					{ // audio
-						gst_object_replace((GstObject **)&privatePlayer->gstPrivateContext->audio_dec, msg->src);
+						{
+							std::lock_guard<std::mutex> decoderLock(gDecoderElementsMutex);
+							gst_object_replace((GstObject **)&privatePlayer->gstPrivateContext->audio_dec, msg->src);
+						}
 						type_check_instance("bus_sync_handle: audio_dec ", privatePlayer->gstPrivateContext->audio_dec);
 
 						if(privatePlayer->socInterface->HasFirstAudioFrameCallback())
@@ -5835,6 +5978,7 @@ void InterfacePlayerRDK::NotifyEOS()
  */
 void InterfacePlayerRDK::NotifyFragmentCachingComplete()
 {
+	HANDLER_CONTROL_HELPER(interfacePlayerPriv->gstPrivateContext->apiControl, );
 	if(interfacePlayerPriv->gstPrivateContext->pendingPlayState)
 	{
 
@@ -5927,6 +6071,7 @@ void InterfacePlayerRDK::DisableDecoderHandleNotified()
 bool InterfacePlayerRDK::SignalSubtitleClock(gint64 vPTS, bool state)
 {
 	bool signalSent=false;
+	HANDLER_CONTROL_HELPER(interfacePlayerPriv->gstPrivateContext->apiControl, signalSent);
 	bool underflowState = state;
 	gint64 videoPTS = vPTS;
 	gst_media_stream* stream = &interfacePlayerPriv->gstPrivateContext->stream[eGST_MEDIATYPE_SUBTITLE];
@@ -6106,6 +6251,7 @@ double InterfacePlayerRDK::FlushTrack(int mediaType, double pos, double audioDel
 {
 	double startPosition = 0;
 	GstMediaType type = static_cast<GstMediaType>(mediaType);
+	HANDLER_CONTROL_HELPER(interfacePlayerPriv->gstPrivateContext->apiControl, (double)GST_NORMAL_PLAY_RATE);
 
 	MW_LOG_MIL("Entering InterfacePlayerRDK::FlushTrack() type[%d] pipeline state %s pos %lf",(int)type,
 			   gst_element_state_get_name(GST_STATE(interfacePlayerPriv->gstPrivateContext->pipeline)), pos);
