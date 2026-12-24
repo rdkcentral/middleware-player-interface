@@ -1783,6 +1783,7 @@ void InterfacePlayerRDK::TearDownStream(int type)
 			cc = interfacePlayerPriv->gstPrivateContext->subtitle_sink;
 			interfacePlayerPriv->gstPrivateContext->subtitle_sink = nullptr;
 			interfacePlayerPriv->gstPrivateContext->setSubtitlePendingSink = NULL;
+			interfacePlayerPriv->gstPrivateContext->subtitleUnmuteDeferred = false;
 			bin = stream->sinkbin;
 			stream->sinkbin = nullptr;
 			src = stream->source;
@@ -1836,6 +1837,17 @@ void InterfacePlayerRDK::TearDownStream(int type)
 	interfacePlayerPriv->gstPrivateContext->mTeardownCV.notify_all();
 	MW_LOG_MIL("InterfacePlayerRDK::TearDownStream: exit mediaType = %d", mediaType);
 	ApplyPendingSubtitleUnmute(interfacePlayerPriv->gstPrivateContext, true);
+	{
+		std::lock_guard<std::mutex> videoMuteLock(interfacePlayerPriv->gstPrivateContext->mTeardownMutex);
+		if (interfacePlayerPriv->gstPrivateContext->mActiveTeardowns == 0 && interfacePlayerPriv->gstPrivateContext->videoMuteDeferred)
+		{
+			interfacePlayerPriv->gstPrivateContext->videoMuteDeferred = false;
+			if (interfacePlayerPriv->gstPrivateContext->video_sink)
+			{
+				g_object_set(interfacePlayerPriv->gstPrivateContext->video_sink, "show-video-window", !interfacePlayerPriv->gstPrivateContext->videoMuted, NULL);
+			}
+		}
+	}
 }
 
 void InterfacePlayerRDK::Stop(bool keepLastFrame)
@@ -2743,6 +2755,7 @@ void InterfacePlayerRDK::SetupClosedCaptionControlStream()
 		PlayerCCManager::InvalidateHandleIfExists(privatePlayer->gstPrivateContext->subtitle_sink);
 		g_clear_object(&privatePlayer->gstPrivateContext->subtitle_sink);
 		privatePlayer->gstPrivateContext->setSubtitlePendingSink = NULL;
+		privatePlayer->gstPrivateContext->subtitleUnmuteDeferred = false;
 	}
 	if (stream->source)
 	{
@@ -5622,7 +5635,12 @@ void InterfacePlayerRDK::SetVideoMute(bool muted)
 	interfacePlayerPriv->gstPrivateContext->videoMuted = muted;
 	std::lock_guard<std::mutex> muteGuardLock(interfacePlayerPriv->gstPrivateContext->mTeardownMutex);
 	const bool muteGuardValid = interfacePlayerPriv->gstPrivateContext->mActiveTeardowns == 0;
-	if (muteGuardValid && interfacePlayerPriv->gstPrivateContext->video_sink)
+	if (!muteGuardValid)
+	{
+		MW_LOG_INFO("SetVideoMute: teardown in progress, video mute deferred");
+		interfacePlayerPriv->gstPrivateContext->videoMuteDeferred = true;
+	}
+	else if (interfacePlayerPriv->gstPrivateContext->video_sink)
 	{
 		g_object_set(interfacePlayerPriv->gstPrivateContext->video_sink, "show-video-window", !interfacePlayerPriv->gstPrivateContext->videoMuted, NULL);	/* videoMuted to true implies setting the 'show-video-window' to false */
 	}
@@ -5752,14 +5770,14 @@ static GstBusSyncReply bus_sync_handler(GstBus * bus, GstMessage * msg, Interfac
 					 g_object_get(pInterfacePlayerRDK->privateContext->pipeline, "video-sink", &videoSink, NULL); - reports NULL
 					 note: alternate "window-set" works as well
 					 */
+					// Discovery reads the live sink and does not depend on a teardown
+					privatePlayer->socInterface->DiscoverVideoSinkProperties(GST_ELEMENT(msg->src));
 					std::lock_guard<std::mutex> videoSetGuardLock(privatePlayer->gstPrivateContext->mTeardownMutex);
 					const bool videoSetGuardValid = privatePlayer->gstPrivateContext->mActiveTeardowns == 0;
 					if (videoSetGuardValid)
 					{
 						// Published under the same guard the setters use, so no setter reads a sink being replaced
 						gst_object_replace((GstObject **)&privatePlayer->gstPrivateContext->video_sink, msg->src);
-						privatePlayer->socInterface->DiscoverVideoSinkProperties(
-							privatePlayer->gstPrivateContext->video_sink);
 					}
 					if (!videoSetGuardValid)
 					{

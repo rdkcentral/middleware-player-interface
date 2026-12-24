@@ -799,7 +799,7 @@ TEST_F(InterfacePlayerBusCoverageTests, SyncHandler_UnhandledMessageType_PassesM
 
 // Teardown-blocked updates are applied when the last TearDownStream finishes.
 
-TEST_F(InterfacePlayerBusCoverageTests, SyncHandler_VideoSinkPausedDuringTeardown_LeavesVideoSinkUnset)
+TEST_F(InterfacePlayerBusCoverageTests, SyncHandler_VideoSinkPausedDuringTeardown_DiscoversButLeavesVideoSinkUnset)
 {
 	CreatePipelineForBus();
 	mPlayerContext->usingRialtoSink = true;
@@ -808,7 +808,19 @@ TEST_F(InterfacePlayerBusCoverageTests, SyncHandler_VideoSinkPausedDuringTeardow
 	SendSyncStateChange(&mVideoSink, GST_STATE_READY, GST_STATE_PAUSED);
 
 	EXPECT_EQ(mPlayerContext->video_sink, nullptr);
-	EXPECT_EQ(mSoc->discoverSinkCalls, 0);
+	EXPECT_EQ(mSoc->discoverSinkCalls, 1);
+}
+
+TEST_F(InterfacePlayerBusCoverageTests, TeardownEnd_AppliesVideoMuteChangedDuringOtherTrackTeardown)
+{
+	CreatePipelineForBus();
+	mPlayerContext->video_sink = &mVideoSink;
+	mPlayerContext->mActiveTeardowns = 1;
+	mInterfaceGstPlayer->SetVideoMute(true);
+	mPlayerContext->mActiveTeardowns = 0;
+	EXPECT_CALL(*g_mockGLib, g_object_set(static_cast<gpointer>(&mVideoSink), ::testing::StrEq("show-video-window"), ::testing::Matcher<int>(FALSE))).Times(1);
+
+	mInterfaceGstPlayer->TearDownStream(eGST_MEDIATYPE_AUDIO);
 }
 
 TEST_F(InterfacePlayerBusCoverageTests, TeardownEnd_AppliesMuteChangedDuringOtherTrackTeardown)
