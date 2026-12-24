@@ -355,7 +355,9 @@ public:
 	 * teardown is still releasing its decoder and sink resources. */
 	std::mutex mTeardownMutex;
 	std::condition_variable mTeardownCV;
-	bool mTeardownInProgress = false;
+	/* Number of TearDownStream calls in progress. Guards require 0. A count rather than a flag, so overlapping
+	 * audio/video/subtitle teardowns do not clear each other's in-progress state. */
+	unsigned int mActiveTeardowns = 0;
 
 	bool filterAudioDemuxBuffers; /**< flag to filter audio demux buffers */
 	double seekPosition;              /**< the position to seek the pipeline to in seconds */

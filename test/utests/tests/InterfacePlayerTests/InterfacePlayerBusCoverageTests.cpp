@@ -63,6 +63,7 @@ public:
 	bool hasFirstAudioCb = true;
 	GstPad *sourcePad = nullptr;
 	bool handleErrors = false;
+	bool rialtoIsDecoder = false;
 	bool configureAudioSinkResult = false;
 	int configureAudioSinkCalls = 0;
 	int discoverDecoderCalls = 0;
@@ -118,7 +119,8 @@ public:
 	}
 	bool IsAudioOrVideoDecoder(const char *name) override
 	{
-		return name && (strcmp(name, "videodec") == 0 || strcmp(name, "audiodec") == 0);
+		return name && (strcmp(name, "videodec") == 0 || strcmp(name, "audiodec") == 0 ||
+				(rialtoIsDecoder && strcmp(name, "rialtomsevideosink") == 0));
 	}
 	void GetCCDecoderHandle(gpointer *dec_handle, GstElement *video_dec) override {}
 	void SetPlaybackFlags(gint &flags, bool isSub) override { flags = 0; }
@@ -154,6 +156,7 @@ protected:
 	GstPad mSourcePad = {};
 
 	std::map<std::string, GCallback> mSignalHandlers;
+	int mUnderflowConnectCount = 0;
 	GstState mOldState = GST_STATE_NULL;
 	GstState mNewState = GST_STATE_NULL;
 
@@ -185,6 +188,7 @@ protected:
 		ON_CALL(*g_mockGLib, g_signal_connect_data(_, _, _, _, _, _))
 			.WillByDefault(Invoke([this](gpointer, const gchar *name, GCallback cb, gpointer, GClosureNotify, GConnectFlags) -> gulong {
 				mSignalHandlers[name] = cb;
+				if (strcmp(name, "buffer-underflow-callback") == 0) mUnderflowConnectCount++;
 				return 1;
 			}));
 
@@ -449,6 +453,7 @@ TEST_F(InterfacePlayerBusCoverageTests, BusMessage_PlayingWithSubtitlePending_Un
 	mPlayerContext->subtitle_sink = &mSubtitleSink;
 	mPlayerContext->setSubtitlePendingSink = &mSubtitleSink;
 	mPlayerContext->subtitleMuted = false;
+	EXPECT_CALL(*g_mockGLib, g_object_set(static_cast<gpointer>(&mSubtitleSink), ::testing::StrEq("mute"), ::testing::Matcher<int>(FALSE))).Times(1);
 
 	SendBusStateChange(&mPipeline, GST_STATE_PAUSED, GST_STATE_PLAYING);
 
@@ -463,6 +468,7 @@ TEST_F(InterfacePlayerBusCoverageTests, BusMessage_PlayingWithPendingSubtitleFor
 	mPlayerContext->subtitle_sink = &mSubtitleSink;
 	mPlayerContext->setSubtitlePendingSink = &mOldSubtitleSink;
 	mPlayerContext->subtitleMuted = false;
+	EXPECT_CALL(*g_mockGLib, g_object_set(static_cast<gpointer>(&mSubtitleSink), ::testing::StrEq("mute"), ::testing::An<int>())).Times(0);
 
 	SendBusStateChange(&mPipeline, GST_STATE_PAUSED, GST_STATE_PLAYING);
 
@@ -495,6 +501,20 @@ TEST_F(InterfacePlayerBusCoverageTests, BusMessage_RialtoMseVideoSinkNullToReady
 	EXPECT_EQ(mSignalHandlers.count("buffer-underflow-callback"), 1u);
 }
 
+// RDKEMW-27877: a rialtomse sink classified as a decoder must get the underflow connect from the guarded Rialto branch only
+TEST_F(InterfacePlayerBusCoverageTests, BusMessage_RialtoMseVideoSinkClassifiedAsDecoder_ConnectsUnderflowOnce)
+{
+	CreatePipelineForBus();
+	mPlayerContext->usingRialtoSink = false;
+	mSoc->handleErrors = false;
+	mSoc->rialtoIsDecoder = true;
+
+	GstElement sink = {.object = {.name = (gchar *)"rialtomsevideosink", .parent = GST_OBJECT(&mPipeline)}};
+	SendBusStateChange(&sink, GST_STATE_NULL, GST_STATE_READY);
+
+	EXPECT_EQ(mUnderflowConnectCount, 1);
+}
+
 // RDKEMW-27877: a rialtomse sink that is no longer in the current pipeline must not get the underflow connect
 TEST_F(InterfacePlayerBusCoverageTests, BusMessage_RialtoMseVideoSinkInDetachedBin_SkipsUnderflowConnect)
 {
@@ -515,13 +535,13 @@ TEST_F(InterfacePlayerBusCoverageTests, BusMessage_RialtoMseSinkNullToReadyDurin
 	CreatePipelineForBus();
 	mPlayerContext->usingRialtoSink = false;
 	mSoc->handleErrors = false;
-	mPlayerContext->mTeardownInProgress = true;
+	mPlayerContext->mActiveTeardowns = 1;
 
 	GstElement sink = {.object = {.name = (gchar *)"rialtomsevideosink", .parent = GST_OBJECT(&mPipeline)}};
 	SendBusStateChange(&sink, GST_STATE_NULL, GST_STATE_READY);
 
 	EXPECT_EQ(mSignalHandlers.count("buffer-underflow-callback"), 0u);
-	mPlayerContext->mTeardownInProgress = false;
+	mPlayerContext->mActiveTeardowns = 0;
 }
 
 TEST_F(InterfacePlayerBusCoverageTests, BusMessage_VideoDecoderNullToReadyWithoutHandleErrors_ConnectsDecodeErrorCallback)

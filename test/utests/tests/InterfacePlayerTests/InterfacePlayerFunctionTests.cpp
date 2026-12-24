@@ -3109,12 +3109,12 @@ TEST_F(InterfacePlayerTests, SetSubtitleMute_TeardownInProgress_SkipsSinkSet)
 {
 	GstElement subtitle_sink{};
 	mPlayerContext->subtitle_sink = &subtitle_sink;
-	mPlayerContext->mTeardownInProgress = true;
+	mPlayerContext->mActiveTeardowns = 1;
 
 	EXPECT_CALL(*g_mockGLib, g_object_set(_, StrEq("mute"), Matcher<int>(_))).Times(0);
 	mInterfaceGstPlayer->SetSubtitleMute(true);
 	EXPECT_TRUE(mPlayerContext->subtitleMuted);
-	mPlayerContext->mTeardownInProgress = false;
+	mPlayerContext->mActiveTeardowns = 0;
 }
 
 TEST_F(InterfacePlayerTests, SetVideoRectangle_TeardownInProgress_SkipsSinkSet)
@@ -3123,31 +3123,31 @@ TEST_F(InterfacePlayerTests, SetVideoRectangle_TeardownInProgress_SkipsSinkSet)
 	mPlayerConfigParams->enableRectPropertyCfg = true;
 	GstElement video_sink{};
 	mPlayerContext->video_sink = &video_sink;
-	mPlayerContext->mTeardownInProgress = true;
+	mPlayerContext->mActiveTeardowns = 1;
 
 	EXPECT_CALL(*g_mockGLib, g_object_set(_, StrEq("rectangle"), Matcher<char *>(_))).Times(0);
 	mInterfaceGstPlayer->SetVideoRectangle(10, 20, 1920, 1080);
 	EXPECT_STREQ(mPlayerContext->videoRectangle, "10,20,1920,1080");
-	mPlayerContext->mTeardownInProgress = false;
+	mPlayerContext->mActiveTeardowns = 0;
 }
 
 TEST_F(InterfacePlayerTests, SetTextStyle_TeardownInProgress_SkipsSinkSet)
 {
 	GstElement subtitle_sink{};
 	mPlayerContext->subtitle_sink = &subtitle_sink;
-	mPlayerContext->mTeardownInProgress = true;
+	mPlayerContext->mActiveTeardowns = 1;
 
 	EXPECT_CALL(*g_mockGLib, g_object_set(&subtitle_sink, StrEq("attribute-values"), Matcher<GstStructure *>(_))).Times(0);
 	EXPECT_FALSE(mInterfaceGstPlayer->SetTextStyle("ffffff"));
-	mPlayerContext->mTeardownInProgress = false;
+	mPlayerContext->mActiveTeardowns = 0;
 }
 
 TEST_F(InterfacePlayerTests, SignalSubtitleClock_TeardownInProgress_ReturnsFalse)
 {
-	mPlayerContext->mTeardownInProgress = true;
+	mPlayerContext->mActiveTeardowns = 1;
 
 	EXPECT_FALSE(mInterfaceGstPlayer->SignalSubtitleClock(90000, false));
-	mPlayerContext->mTeardownInProgress = false;
+	mPlayerContext->mActiveTeardowns = 0;
 }
 
 TEST_F(InterfacePlayerTests, SetSubtitlePtsOffset_TeardownInProgress_SkipsSinkSet)
@@ -3155,11 +3155,11 @@ TEST_F(InterfacePlayerTests, SetSubtitlePtsOffset_TeardownInProgress_SkipsSinkSe
 	GstElement subtitle_sink{};
 	mPlayerContext->subtitle_sink = &subtitle_sink;
 	mPlayerContext->usingRialtoSink = false;
-	mPlayerContext->mTeardownInProgress = true;
+	mPlayerContext->mActiveTeardowns = 1;
 
 	// MockGLib has no 64-bit g_object_set overload, so this only checks the teardown path is taken without crashing
 	mInterfaceGstPlayer->SetSubtitlePtsOffset(1000);
-	mPlayerContext->mTeardownInProgress = false;
+	mPlayerContext->mActiveTeardowns = 0;
 }
 
 TEST_F(InterfacePlayerTests, SetVideoZoom_TeardownInProgress_SkipsSinkSet)
@@ -3167,24 +3167,24 @@ TEST_F(InterfacePlayerTests, SetVideoZoom_TeardownInProgress_SkipsSinkSet)
 	GstElement video_sink{};
 	mPlayerContext->video_sink = &video_sink;
 	mPlayerContext->usingRialtoSink = false;
-	mPlayerContext->mTeardownInProgress = true;
+	mPlayerContext->mActiveTeardowns = 1;
 
 	EXPECT_CALL(*g_mockGLib, g_object_set(&video_sink, StrEq("zoom-mode"), Matcher<int>(_))).Times(0);
 	mInterfaceGstPlayer->SetVideoZoom(2);
 	EXPECT_EQ(mPlayerContext->zoom, static_cast<GstVideoZoomMode>(2));
-	mPlayerContext->mTeardownInProgress = false;
+	mPlayerContext->mActiveTeardowns = 0;
 }
 
 TEST_F(InterfacePlayerTests, SetVideoMute_TeardownInProgress_SkipsSinkSet)
 {
 	GstElement video_sink{};
 	mPlayerContext->video_sink = &video_sink;
-	mPlayerContext->mTeardownInProgress = true;
+	mPlayerContext->mActiveTeardowns = 1;
 
 	EXPECT_CALL(*g_mockGLib, g_object_set(&video_sink, StrEq("show-video-window"), Matcher<int>(_))).Times(0);
 	mInterfaceGstPlayer->SetVideoMute(true);
 	EXPECT_TRUE(mPlayerContext->videoMuted);
-	mPlayerContext->mTeardownInProgress = false;
+	mPlayerContext->mActiveTeardowns = 0;
 }
 
 // RDKEMW-27876: ConfigurePipeline single-path-stream reconfiguration of the Rialto video sink
