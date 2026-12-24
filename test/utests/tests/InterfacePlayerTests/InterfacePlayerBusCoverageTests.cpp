@@ -796,3 +796,62 @@ TEST_F(InterfacePlayerBusCoverageTests, SyncHandler_UnhandledMessageType_PassesM
 
 	EXPECT_EQ(SendSyncMessage(GST_MESSAGE_TAG, GST_OBJECT(&mPipeline)), GST_BUS_PASS);
 }
+
+// Teardown-blocked updates are applied when the last TearDownStream finishes.
+
+TEST_F(InterfacePlayerBusCoverageTests, SyncHandler_VideoSinkPausedDuringTeardown_LeavesVideoSinkUnset)
+{
+	CreatePipelineForBus();
+	mPlayerContext->usingRialtoSink = true;
+	mPlayerContext->mActiveTeardowns = 1;
+
+	SendSyncStateChange(&mVideoSink, GST_STATE_READY, GST_STATE_PAUSED);
+
+	EXPECT_EQ(mPlayerContext->video_sink, nullptr);
+	EXPECT_EQ(mSoc->discoverSinkCalls, 0);
+}
+
+TEST_F(InterfacePlayerBusCoverageTests, TeardownEnd_AppliesMuteChangedDuringOtherTrackTeardown)
+{
+	CreatePipelineForBus();
+	mPlayerContext->subtitle_sink = &mSubtitleSink;
+	mPlayerContext->subtitleMuted = false;
+	mPlayerContext->mActiveTeardowns = 1;
+	mInterfaceGstPlayer->SetSubtitleMute(true);
+	mPlayerContext->mActiveTeardowns = 0;
+	EXPECT_CALL(*g_mockGLib, g_object_set(static_cast<gpointer>(&mSubtitleSink), ::testing::StrEq("mute"), ::testing::Matcher<int>(TRUE))).Times(1);
+
+	mInterfaceGstPlayer->TearDownStream(eGST_MEDIATYPE_VIDEO);
+}
+
+TEST_F(InterfacePlayerBusCoverageTests, TeardownEnd_PendingUnmuteNotAppliedBeforePlaying)
+{
+	// A teardown ending before the pipeline reached PLAYING must not unmute a sink that is not ready yet
+	CreatePipelineForBus();
+	mPlayerContext->subtitle_sink = &mSubtitleSink;
+	mPlayerContext->setSubtitlePendingSink = &mSubtitleSink;
+	mPlayerContext->subtitleMuted = false;
+	EXPECT_CALL(*g_mockGLib, g_object_set(static_cast<gpointer>(&mSubtitleSink), ::testing::StrEq("mute"), ::testing::An<int>())).Times(0);
+
+	mInterfaceGstPlayer->TearDownStream(eGST_MEDIATYPE_VIDEO);
+
+	EXPECT_EQ(mPlayerContext->setSubtitlePendingSink, &mSubtitleSink);
+}
+
+TEST_F(InterfacePlayerBusCoverageTests, TeardownEnd_PendingUnmuteAppliedAfterPlayingDuringTeardown)
+{
+	CreatePipelineForBus();
+	mPlayerContext->subtitle_sink = &mSubtitleSink;
+	mPlayerContext->setSubtitlePendingSink = &mSubtitleSink;
+	mPlayerContext->subtitleMuted = false;
+	mPlayerContext->mActiveTeardowns = 1;
+	SendBusStateChange(&mPipeline, GST_STATE_PAUSED, GST_STATE_PLAYING);
+	EXPECT_EQ(mPlayerContext->setSubtitlePendingSink, &mSubtitleSink);
+
+	mPlayerContext->mActiveTeardowns = 0;
+	EXPECT_CALL(*g_mockGLib, g_object_set(static_cast<gpointer>(&mSubtitleSink), ::testing::StrEq("mute"), ::testing::Matcher<int>(FALSE))).Times(1);
+
+	mInterfaceGstPlayer->TearDownStream(eGST_MEDIATYPE_VIDEO);
+
+	EXPECT_EQ(mPlayerContext->setSubtitlePendingSink, nullptr);
+}

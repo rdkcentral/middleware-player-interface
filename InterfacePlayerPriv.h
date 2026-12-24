@@ -284,6 +284,8 @@ public:
 	std::mutex volumeMuteMutex;                                                      /**< Mutex to ensure setVolumeOrMuteUnMute is thread-safe. */
 	bool subtitleMuted;                                                                      /**< Subtitle mute status. */
 	GstElement *setSubtitlePendingSink;                                                         /**< Sink whose subtitle unmute is deferred until pipeline ready; NULL if none. Non-owning, compared by identity only. */
+	bool subtitleMuteDeferred = false;          /**< SetSubtitleMute was blocked by a teardown; re-applied when the last teardown finishes. */
+	bool subtitleUnmuteDeferred = false;        /**< PLAYING was reached while a teardown blocked the pending unmute; applied when the last teardown finishes. */
 	double audioVolume;                                                                      /**< Audio volume. */
 	guint eosCallbackIdleTaskId;                                             /**< ID of idle handler created for notifying EOS event. */
 	std::atomic<bool> eosCallbackIdleTaskPending;            /**< Set if any eos callback is pending. */
