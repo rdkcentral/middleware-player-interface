@@ -3104,6 +3104,110 @@ TEST_F(InterfacePlayerTests, SetTextStyle_Null)
 	EXPECT_FALSE(mInterfaceGstPlayer->SetTextStyle(options));
 }
 
+// RDKEMW-27876: sink sets must not reach a sink while teardown is in progress
+TEST_F(InterfacePlayerTests, SetSubtitleMute_TeardownInProgress_SkipsSinkSet)
+{
+	GstElement subtitle_sink{};
+	mPlayerContext->subtitle_sink = &subtitle_sink;
+	mPlayerContext->mActiveTeardowns = 1;
+
+	EXPECT_CALL(*g_mockGLib, g_object_set(_, StrEq("mute"), Matcher<int>(_))).Times(0);
+	mInterfaceGstPlayer->SetSubtitleMute(true);
+	EXPECT_TRUE(mPlayerContext->subtitleMuted);
+	mPlayerContext->mActiveTeardowns = 0;
+}
+
+TEST_F(InterfacePlayerTests, SetVideoRectangle_TeardownInProgress_SkipsSinkSet)
+{
+	strncpy(mPlayerContext->videoRectangle, "0,0,1280,720", sizeof(mPlayerContext->videoRectangle) - 1);
+	mPlayerConfigParams->enableRectPropertyCfg = true;
+	GstElement video_sink{};
+	mPlayerContext->video_sink = &video_sink;
+	mPlayerContext->mActiveTeardowns = 1;
+
+	EXPECT_CALL(*g_mockGLib, g_object_set(_, StrEq("rectangle"), Matcher<char *>(_))).Times(0);
+	mInterfaceGstPlayer->SetVideoRectangle(10, 20, 1920, 1080);
+	EXPECT_STREQ(mPlayerContext->videoRectangle, "10,20,1920,1080");
+	mPlayerContext->mActiveTeardowns = 0;
+}
+
+TEST_F(InterfacePlayerTests, SetTextStyle_TeardownInProgress_SkipsSinkSet)
+{
+	GstElement subtitle_sink{};
+	mPlayerContext->subtitle_sink = &subtitle_sink;
+	mPlayerContext->mActiveTeardowns = 1;
+
+	EXPECT_CALL(*g_mockGLib, g_object_set(&subtitle_sink, StrEq("attribute-values"), Matcher<GstStructure *>(_))).Times(0);
+	EXPECT_FALSE(mInterfaceGstPlayer->SetTextStyle("ffffff"));
+	mPlayerContext->mActiveTeardowns = 0;
+}
+
+TEST_F(InterfacePlayerTests, SignalSubtitleClock_TeardownInProgress_ReturnsFalse)
+{
+	mPlayerContext->mActiveTeardowns = 1;
+
+	EXPECT_FALSE(mInterfaceGstPlayer->SignalSubtitleClock(90000, false));
+	mPlayerContext->mActiveTeardowns = 0;
+}
+
+TEST_F(InterfacePlayerTests, SetSubtitlePtsOffset_TeardownInProgress_SkipsSinkSet)
+{
+	GstElement subtitle_sink{};
+	mPlayerContext->subtitle_sink = &subtitle_sink;
+	mPlayerContext->usingRialtoSink = false;
+	mPlayerContext->mActiveTeardowns = 1;
+
+	// MockGLib has no 64-bit g_object_set overload, so this only checks the teardown path is taken without crashing
+	mInterfaceGstPlayer->SetSubtitlePtsOffset(1000);
+	mPlayerContext->mActiveTeardowns = 0;
+}
+
+TEST_F(InterfacePlayerTests, SetVideoZoom_TeardownInProgress_SkipsSinkSet)
+{
+	GstElement video_sink{};
+	mPlayerContext->video_sink = &video_sink;
+	mPlayerContext->usingRialtoSink = false;
+	mPlayerContext->mActiveTeardowns = 1;
+
+	EXPECT_CALL(*g_mockGLib, g_object_set(&video_sink, StrEq("zoom-mode"), Matcher<int>(_))).Times(0);
+	mInterfaceGstPlayer->SetVideoZoom(2);
+	EXPECT_EQ(mPlayerContext->zoom, static_cast<GstVideoZoomMode>(2));
+	mPlayerContext->mActiveTeardowns = 0;
+}
+
+TEST_F(InterfacePlayerTests, SetVideoMute_TeardownInProgress_SkipsSinkSet)
+{
+	GstElement video_sink{};
+	mPlayerContext->video_sink = &video_sink;
+	mPlayerContext->mActiveTeardowns = 1;
+
+	EXPECT_CALL(*g_mockGLib, g_object_set(&video_sink, StrEq("show-video-window"), Matcher<int>(_))).Times(0);
+	mInterfaceGstPlayer->SetVideoMute(true);
+	EXPECT_TRUE(mPlayerContext->videoMuted);
+	mPlayerContext->mActiveTeardowns = 0;
+}
+
+// RDKEMW-27876: ConfigurePipeline single-path-stream reconfiguration of the Rialto video sink
+TEST_F(InterfacePlayerTests, ConfigurePipeline_RialtoSinglePathStream_SetWhenNotTornDown)
+{
+	ExpectPipelineCreation();
+	mPlayerConfigParams->useRialtoSink = true;
+	mPlayerConfigParams->media = eGST_MEDIAFORMAT_DASH;
+	GstElement sinkbin{};
+	GstElement vidSink{};
+	mPlayerContext->stream[eGST_MEDIATYPE_VIDEO].sinkbin = &sinkbin;
+	// Matching format means the track is not reconfigured, so the sink is not recreated
+	mPlayerContext->stream[eGST_MEDIATYPE_VIDEO].format = GST_FORMAT_ISO_BMFF;
+
+	EXPECT_CALL(*g_mockGLib, g_object_get(&sinkbin, StrEq("video-sink"), Matcher<gpointer *>(_)))
+		.WillOnce(SetArgPointee<2>(&vidSink));
+	// No audio track in the new codec info, so the video sink is set to video-only
+	EXPECT_CALL(*g_mockGLib, g_object_set(&vidSink, StrEq("single-path-stream"), Matcher<int>(1)));
+
+	mInterfaceGstPlayer->ConfigurePipeline(StreamCodecInfo{GST_FORMAT_ISO_BMFF, GST_FORMAT_INVALID, GST_FORMAT_INVALID},
+		false, false, false, 0, GST_NORMAL_PLAY_RATE, "testPipeline", 0, false, "testManifest", false);
+}
+
 TEST_F(InterfacePlayerTests, NotifyEOS_TaskSchedulingFailed)
 {
 	// Initial setup

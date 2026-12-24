@@ -283,7 +283,10 @@ public:
 	bool audioMuted;                                                                         /**< Audio mute status. */
 	std::mutex volumeMuteMutex;                                                      /**< Mutex to ensure setVolumeOrMuteUnMute is thread-safe. */
 	bool subtitleMuted;                                                                      /**< Subtitle mute status. */
-	bool setSubtitlePending;                                                         /**< true to delay subtitle setting until gstreamer pipeline ready. */
+	GstElement *setSubtitlePendingSink;                                                         /**< Sink whose subtitle unmute is deferred until pipeline ready; NULL if none. Non-owning, compared by identity only. */
+	bool subtitleMuteDeferred = false;          /**< SetSubtitleMute was blocked by a teardown; re-applied when the last teardown finishes. */
+	bool subtitleUnmuteDeferred = false;        /**< PLAYING was reached while a teardown blocked the pending unmute; applied when the last teardown finishes. */
+	bool videoMuteDeferred = false;             /**< SetVideoMute was blocked by a teardown; applied when the last teardown finishes. */
 	double audioVolume;                                                                      /**< Audio volume. */
 	guint eosCallbackIdleTaskId;                                             /**< ID of idle handler created for notifying EOS event. */
 	std::atomic<bool> eosCallbackIdleTaskPending;            /**< Set if any eos callback is pending. */
@@ -355,7 +358,9 @@ public:
 	 * teardown is still releasing its decoder and sink resources. */
 	std::mutex mTeardownMutex;
 	std::condition_variable mTeardownCV;
-	bool mTeardownInProgress = false;
+	/* Number of TearDownStream calls in progress. Guards require 0. A count rather than a flag, so overlapping
+	 * audio/video/subtitle teardowns do not clear each other's in-progress state. */
+	unsigned int mActiveTeardowns = 0;
 
 	bool filterAudioDemuxBuffers; /**< flag to filter audio demux buffers */
 	double seekPosition;              /**< the position to seek the pipeline to in seconds */
