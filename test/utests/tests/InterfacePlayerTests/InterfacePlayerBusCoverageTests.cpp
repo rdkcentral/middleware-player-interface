@@ -489,14 +489,13 @@ TEST_F(InterfacePlayerBusCoverageTests, BusMessage_RialtoMseVideoSinkNullToReady
 	mPlayerContext->usingRialtoSink = false;
 	mSoc->handleErrors = false;
 
-	// The sink is inside the current pipeline, so the connect is allowed
 	GstElement sink = {.object = {.name = (gchar *)"rialtomsevideosink", .parent = GST_OBJECT(&mPipeline)}};
 	SendBusStateChange(&sink, GST_STATE_NULL, GST_STATE_READY);
 
 	EXPECT_EQ(mSignalHandlers.count("buffer-underflow-callback"), 1u);
 }
 
-// A queued READY from a sink in a detached bin (parented, but not under the current pipeline) must not get handlers
+// RDKEMW-27877: a rialtomse sink that is no longer in the current pipeline must not get the underflow connect
 TEST_F(InterfacePlayerBusCoverageTests, BusMessage_RialtoMseVideoSinkInDetachedBin_SkipsUnderflowConnect)
 {
 	CreatePipelineForBus();
