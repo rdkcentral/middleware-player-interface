@@ -970,7 +970,7 @@ TEST(InterfacePlayerPriv, PositiveValidInput) {
         std::cout << " vodTrickModeFPS: " << vodTrickModeFPS << std::endl;
         
         // Invoke method and expect no throw
-        EXPECT_NO_THROW(player.SendGstEvents(mediaType, pts, enableGstPosQuery, enablePTSReStamp, vodTrickModeFPS));
+        EXPECT_NO_THROW(player.SendGstEvents(mediaType, pts, enableGstPosQuery, enablePTSReStamp, vodTrickModeFPS, nullptr));
         std::cout << "SendGstEvents invoked successfully." << std::endl;
     });
     std::cout << "Exiting PositiveValidInput test" << std::endl;
@@ -1015,7 +1015,7 @@ TEST(InterfacePlayerPriv, InvalidMediaType_SendGstEvents) {
         std::cout << " enablePTSReStamp: " << std::boolalpha << enablePTSReStamp << std::endl;
         std::cout << " vodTrickModeFPS: " << vodTrickModeFPS << std::endl;
         
-        EXPECT_NO_THROW(player.SendGstEvents(mediaType, pts, enableGstPosQuery, enablePTSReStamp, vodTrickModeFPS));
+        EXPECT_NO_THROW(player.SendGstEvents(mediaType, pts, enableGstPosQuery, enablePTSReStamp, vodTrickModeFPS, nullptr));
         std::cout << "SendGstEvents handled invalid mediaType gracefully." << std::endl;
     });
     std::cout << "Exiting InvalidMediaType test" << std::endl;
@@ -1060,7 +1060,7 @@ TEST(InterfacePlayerPriv, ZeroPts) {
         std::cout << " enablePTSReStamp: " << std::boolalpha << enablePTSReStamp << std::endl;
         std::cout << " vodTrickModeFPS: " << vodTrickModeFPS << std::endl;
         
-        EXPECT_NO_THROW(player.SendGstEvents(mediaType, pts, enableGstPosQuery, enablePTSReStamp, vodTrickModeFPS));
+        EXPECT_NO_THROW(player.SendGstEvents(mediaType, pts, enableGstPosQuery, enablePTSReStamp, vodTrickModeFPS, nullptr));
         std::cout << "SendGstEvents processed pts=0 without errors." << std::endl;
     });
     std::cout << "Exiting ZeroPts test" << std::endl;
@@ -1104,7 +1104,7 @@ TEST(InterfacePlayerPriv, MaxPts) {
         std::cout << " enablePTSReStamp: " << std::boolalpha << enablePTSReStamp << std::endl;
         std::cout << " vodTrickModeFPS: " << vodTrickModeFPS << std::endl;
         
-        EXPECT_NO_THROW(player.SendGstEvents(mediaType, pts, enableGstPosQuery, enablePTSReStamp, vodTrickModeFPS));
+        EXPECT_NO_THROW(player.SendGstEvents(mediaType, pts, enableGstPosQuery, enablePTSReStamp, vodTrickModeFPS, nullptr));
         std::cout << "SendGstEvents processed maximum pts without overflow errors." << std::endl;
     });
     std::cout << "Exiting MaxPts test" << std::endl;
@@ -1150,7 +1150,7 @@ TEST(InterfacePlayerPriv, InvalidEnableGstPosQuery) {
         std::cout << " enablePTSReStamp: " << std::boolalpha << enablePTSReStamp << std::endl;
         std::cout << " vodTrickModeFPS: " << vodTrickModeFPS << std::endl;
         
-        EXPECT_NO_THROW(player.SendGstEvents(mediaType, pts, enableGstPosQuery, enablePTSReStamp, vodTrickModeFPS));
+        EXPECT_NO_THROW(player.SendGstEvents(mediaType, pts, enableGstPosQuery, enablePTSReStamp, vodTrickModeFPS, nullptr));
         std::cout << "SendGstEvents handled invalid enableGstPosQuery gracefully." << std::endl;
     });
     std::cout << "Exiting InvalidEnableGstPosQuery test" << std::endl;
@@ -1195,7 +1195,7 @@ TEST(InterfacePlayerPriv, NegativeVodTrickModeFPS) {
         std::cout << " enablePTSReStamp: " << std::boolalpha << enablePTSReStamp << std::endl;
         std::cout << " vodTrickModeFPS: " << vodTrickModeFPS << std::endl;
         
-        EXPECT_NO_THROW(player.SendGstEvents(mediaType, pts, enableGstPosQuery, enablePTSReStamp, vodTrickModeFPS));
+        EXPECT_NO_THROW(player.SendGstEvents(mediaType, pts, enableGstPosQuery, enablePTSReStamp, vodTrickModeFPS, nullptr));
         std::cout << "SendGstEvents handled negative vodTrickModeFPS appropriately." << std::endl;
     });
     std::cout << "Exiting NegativeVodTrickModeFPS test" << std::endl;
@@ -1240,7 +1240,7 @@ TEST(InterfacePlayerPriv, EnablePTSReStampTrue) {
         std::cout << " enablePTSReStamp: " << std::boolalpha << enablePTSReStamp << std::endl;
         std::cout << " vodTrickModeFPS: " << vodTrickModeFPS << std::endl;
         
-        EXPECT_NO_THROW(player.SendGstEvents(mediaType, pts, enableGstPosQuery, enablePTSReStamp, vodTrickModeFPS));
+        EXPECT_NO_THROW(player.SendGstEvents(mediaType, pts, enableGstPosQuery, enablePTSReStamp, vodTrickModeFPS, nullptr));
         std::cout << "SendGstEvents processed event correctly when enablePTSReStamp is true." << std::endl;
     });
     std::cout << "Exiting EnablePTSReStampTrue test" << std::endl;
@@ -1283,7 +1283,7 @@ TEST(InterfacePlayerPriv, EnablePTSReStampFalse) {
         std::cout << " enablePTSReStamp: " << std::boolalpha << enablePTSReStamp << std::endl;
         std::cout << " vodTrickModeFPS: " << vodTrickModeFPS << std::endl;
         
-        EXPECT_NO_THROW(player.SendGstEvents(mediaType, pts, enableGstPosQuery, enablePTSReStamp, vodTrickModeFPS));
+        EXPECT_NO_THROW(player.SendGstEvents(mediaType, pts, enableGstPosQuery, enablePTSReStamp, vodTrickModeFPS, nullptr));
         std::cout << "SendGstEvents processed event correctly when enablePTSReStamp is false." << std::endl;
     });
     std::cout << "Exiting EnablePTSReStampFalse test" << std::endl;

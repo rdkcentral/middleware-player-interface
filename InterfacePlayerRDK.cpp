@@ -1121,22 +1121,33 @@ static void type_check_instance( const char * str, GstElement * elem);
  * @brief Signal EOS to the appsrc associated with the supplied media stream
  * @param[in] media_stream the media stream to inject EOS into
  */
-static void GstPlayer_SignalEOS(gst_media_stream& stream, bool profileActive)
+static bool GstPlayer_SignalEOS(gst_media_stream& stream, bool profileActive)
 {
 	(void)profileActive;
+	GstElement *source = nullptr;
+	pthread_mutex_lock(&stream.sourceLock);
 	if (stream.source)
+	{
+		source = GST_ELEMENT(gst_object_ref(stream.source));
+	}
+	pthread_mutex_unlock(&stream.sourceLock);
+
+	if (source)
 	{
 		GstFlowReturn ret;
 		{
 			PI_PROFILE_SCOPE_IF("gst_app_src_end_of_stream", profileActive);
-			ret = gst_app_src_end_of_stream(GST_APP_SRC_CAST(stream.source));
+			ret = gst_app_src_end_of_stream(GST_APP_SRC_CAST(source));
 		}
 		//GST_FLOW_OK is expected in PAUSED or PLAYING states; GST_FLOW_FLUSHING is expected in other states.
 		if (ret != GST_FLOW_OK)
 		{
 			MW_LOG_WARN("gst_app_src_push_buffer  error: %d", ret);
 		}
+		gst_object_unref(source);
+		return true;
 	}
+	return false;
 }
 
 static void GstPlayer_SignalEOS(gst_media_stream* stream, bool profileActive)
@@ -3053,7 +3064,7 @@ int InterfacePlayerRDK::SetupStream(int streamId,  void *playerInstance, std::st
  * @fn SendGstEvents
  * @param[in] mediaType stream type
  */
-void InterfacePlayerPriv::SendGstEvents(int mediaType, GstClockTime pts, int enableGstPosQuery, bool enablePTSReStamp, int vodTrickModeFPS)
+void InterfacePlayerPriv::SendGstEvents(int mediaType, GstClockTime pts, int enableGstPosQuery, bool enablePTSReStamp, int vodTrickModeFPS, GstEvent *protectionEvent)
 {
 	gst_media_stream* stream = &gstPrivateContext->stream[mediaType];
 	gboolean enableOverride = FALSE;
@@ -3106,27 +3117,21 @@ void InterfacePlayerPriv::SendGstEvents(int mediaType, GstClockTime pts, int ena
 		// There is a possibility that only single protection event is queued for multiple type
 		// since they are encrypted using same id. Hence check if protection event is queued for
 		// other types
-		GstEvent* event = gstPrivateContext->protectionEvent[mediaType];
-		if (event == NULL)
-		{
-			// Check protection event for other types
-			for (int i = 0; i < GST_TRACK_COUNT; i++)
-			{
-				if (i != mediaType && gstPrivateContext->protectionEvent[i] != NULL)
-				{
-					event = gstPrivateContext->protectionEvent[i];
-					break;
-				}
-			}
-		}
-		if(event)
+		// protectionEvent was selected and ref'd by the caller under mProtectionLock
+		if(protectionEvent)
 		{
 			MW_LOG_MIL("pushing protection event! mediatype: %d", type);
-			if (!gst_pad_push_event(sourceEleSrcPad, gst_event_ref(event)))
+			if (!gst_pad_push_event(sourceEleSrcPad, protectionEvent))
 			{
 				MW_LOG_ERR("push protection event failed!");
 			}
+			protectionEvent = NULL;	// push consumed the reference
 		}
+	}
+	if (protectionEvent)
+	{
+		// Not applicable to this pipeline type; drop the caller's reference
+		gst_event_unref(protectionEvent);
 	}
 	gst_object_unref(sourceEleSrcPad);
 	stream->resetPosition = false;
@@ -3661,7 +3666,29 @@ bool InterfacePlayerRDK::SendHelper(int type, MediaSample&& sample, bool initFra
 	{
 		//Send Gst Event when first buffer received after new tune, seek or period change
 		int enableGstQuery = m_gstConfigParam->enableGstPosQuery;
-		interfacePlayerPriv->SendGstEvents((int)mediaType, pts, enableGstQuery, m_gstConfigParam->enablePTSReStamp, m_gstConfigParam->vodTrickModeFPS);
+		// Select and ref the protection event under mProtectionLock so ClearProtectionEvent()
+		// cannot unref it between selection and push (RDKEMW-27865).
+		GstEvent *protectionEvent = NULL;
+		pthread_mutex_lock(&mProtectionLock);
+		protectionEvent = interfacePlayerPriv->gstPrivateContext->protectionEvent[mediaType];
+		if (protectionEvent == NULL)
+		{
+			// Check protection event for other types
+			for (int i = 0; i < GST_TRACK_COUNT; i++)
+			{
+				if (i != mediaType && interfacePlayerPriv->gstPrivateContext->protectionEvent[i] != NULL)
+				{
+					protectionEvent = interfacePlayerPriv->gstPrivateContext->protectionEvent[i];
+					break;
+				}
+			}
+		}
+		if (protectionEvent)
+		{
+			gst_event_ref(protectionEvent);
+		}
+		pthread_mutex_unlock(&mProtectionLock);
+		interfacePlayerPriv->SendGstEvents((int)mediaType, pts, enableGstQuery, m_gstConfigParam->enablePTSReStamp, m_gstConfigParam->vodTrickModeFPS, protectionEvent);
 
 		// included to fix av sync / trickmode speed issues
 		// Also add check for trick-play on 1st frame.
@@ -4278,7 +4305,7 @@ bool InterfacePlayerRDK::CheckDiscontinuity(int mediaType, int streamFormat , bo
 				ret = true;
 
 				//If we have an audio discontinuity, signal subtec as well
-				if ((type == eGST_MEDIATYPE_AUDIO) && (interfacePlayerPriv->gstPrivateContext->stream[eGST_MEDIATYPE_SUBTITLE].source))
+				if (type == eGST_MEDIATYPE_AUDIO)
 				{
 					GstPlayer_SignalEOS(interfacePlayerPriv->gstPrivateContext->stream[eGST_MEDIATYPE_SUBTITLE], PI_PLAYER_PROFILE_ACTIVE());
 				}
@@ -4294,7 +4321,7 @@ bool InterfacePlayerRDK::CheckDiscontinuity(int mediaType, int streamFormat , bo
 	
 
 			//If we have an audio discontinuity, signal subtec as well
-			if ((type == eGST_MEDIATYPE_AUDIO) && (interfacePlayerPriv->gstPrivateContext->stream[eGST_MEDIATYPE_SUBTITLE].source))
+			if (type == eGST_MEDIATYPE_AUDIO)
 			{
 				GstPlayer_SignalEOS(interfacePlayerPriv->gstPrivateContext->stream[eGST_MEDIATYPE_SUBTITLE], PI_PLAYER_PROFILE_ACTIVE());
 			}
@@ -5876,19 +5903,17 @@ void InterfacePlayerRDK::EndOfStreamReached(int mediaType, bool &shouldHaltBuffe
 		if (GST_NORMAL_PLAY_RATE != interfacePlayerPriv->gstPrivateContext->rate)
 		{
 			GstPlayer_SignalEOS(interfacePlayerPriv->gstPrivateContext->stream[eGST_MEDIATYPE_AUDIO], PI_PLAYER_PROFILE_ACTIVE());
-			if (interfacePlayerPriv->gstPrivateContext->stream[eGST_MEDIATYPE_SUBTITLE].source)
-			{
-				GstPlayer_SignalEOS(interfacePlayerPriv->gstPrivateContext->stream[eGST_MEDIATYPE_SUBTITLE], PI_PLAYER_PROFILE_ACTIVE());
-			}
+			GstPlayer_SignalEOS(interfacePlayerPriv->gstPrivateContext->stream[eGST_MEDIATYPE_SUBTITLE], PI_PLAYER_PROFILE_ACTIVE());
 		}
 		else
 		{
 			if ((interfacePlayerPriv->gstPrivateContext->stream[eGST_MEDIATYPE_AUDIO].eosReached) &&
-				(!interfacePlayerPriv->gstPrivateContext->stream[eGST_MEDIATYPE_SUBTITLE].eosReached) &&
-				(interfacePlayerPriv->gstPrivateContext->stream[eGST_MEDIATYPE_SUBTITLE].source))
+				(!interfacePlayerPriv->gstPrivateContext->stream[eGST_MEDIATYPE_SUBTITLE].eosReached))
 			{
-				interfacePlayerPriv->gstPrivateContext->stream[eGST_MEDIATYPE_SUBTITLE].eosReached = true;
-				GstPlayer_SignalEOS(interfacePlayerPriv->gstPrivateContext->stream[eGST_MEDIATYPE_SUBTITLE], PI_PLAYER_PROFILE_ACTIVE());
+				if (GstPlayer_SignalEOS(interfacePlayerPriv->gstPrivateContext->stream[eGST_MEDIATYPE_SUBTITLE], PI_PLAYER_PROFILE_ACTIVE()))
+				{
+					interfacePlayerPriv->gstPrivateContext->stream[eGST_MEDIATYPE_SUBTITLE].eosReached = true;
+				}
 			}
 		}
 
