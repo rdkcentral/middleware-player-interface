@@ -2686,6 +2686,8 @@ void InterfacePlayerRDK::SetupClosedCaptionControlStream()
 	{
 		MW_LOG_ERR("source already assigned");
 		setStreamElement(pInterfacePlayerRDK, &stream->source, NULL);
+	}
+
 	// Note: rialtomsesubtitlesink is a custom sink that handles CC command data
 	if (!(appsrc = InterfacePlayerRDK_GetAppSrc(pInterfacePlayerRDK, eGST_MEDIATYPE_SUBTITLE)))
 	{
