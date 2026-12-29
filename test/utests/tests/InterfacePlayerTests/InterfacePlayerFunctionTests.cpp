@@ -28,6 +28,7 @@
 #include "MockGstUtils.h"
 #include <gst/gstplugin.h>
 #include <gst/gstpluginfeature.h>
+#include <future>
 #include <thread>
 #include <vector>
 
@@ -2188,6 +2189,27 @@ TEST_F(InterfacePlayerTests, WaitForSourceSetup_PauseInjector)
 
 	EXPECT_FALSE(result);
 	EXPECT_FALSE(stream->sourceConfigured);
+}
+
+TEST_F(InterfacePlayerTests, PauseInjector_WakesWaitForSourceSetup)
+{
+	GstMediaType mediaType = eGST_MEDIATYPE_VIDEO;
+	gst_media_stream* stream = &mPlayerContext->stream[mediaType];
+	stream->sourceConfigured = false;
+
+	std::promise<void> waitStarted;
+	std::future<void> waitStartedFuture = waitStarted.get_future();
+	std::future<bool> waitResult = std::async(std::launch::async, [&]() {
+		waitStarted.set_value();
+		return mInterfaceGstPlayer->WaitForSourceSetup(mediaType);
+	});
+
+	waitStartedFuture.wait();
+	std::this_thread::sleep_for(std::chrono::milliseconds(50));
+	mInterfaceGstPlayer->PauseInjector();
+
+	EXPECT_EQ(waitResult.wait_for(std::chrono::milliseconds(250)), std::future_status::ready);
+	EXPECT_FALSE(waitResult.get());
 }
 
 TEST_F(InterfacePlayerTests, HandleVideoBufferSent_SubsequentBuffer)

@@ -3834,8 +3834,11 @@ bool InterfacePlayerRDK::SendHelper(int type, MediaSample&& sample, bool initFra
 
 void InterfacePlayerRDK::PauseInjector()
 {
-	std::unique_lock<std::mutex> lock(mSourceSetupMutex);
-	mPauseInjector = true;
+	{
+		std::lock_guard<std::mutex> lock(mSourceSetupMutex);
+		mPauseInjector = true;
+	}
+	mSourceSetupCV.notify_all();
 }
 
 void InterfacePlayerRDK::ResumeInjector()
